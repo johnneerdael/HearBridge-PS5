@@ -38,6 +38,9 @@ HearBridge PS5 is a payload (ELF) that plays your PS5's game and system audio on
   codec (`0x00D7/0x00AD`), using the MIT encoder ported to no_std Rust for
   the PS5. 48 kHz stereo, R1/R2 tables, 656-byte HQ or 348-byte LL packets.
   SBC and SBC HQ/XQ work as before.
+
+> aptX Adaptive HQ/LL is on the `feat/aptx-adaptive-ps5` branch. The
+> published 1.7.0 release contains LC3plus and FastStream, not aptX Adaptive.
 - **Adapter picker** in Settings with instant switching; one pairing shared across adapters.
 - Headset connect and disconnect auto mode.
 - Interface layout updates for TV use.

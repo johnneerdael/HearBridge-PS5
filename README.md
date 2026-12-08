@@ -29,7 +29,12 @@ HearBridge PS5 is a payload (ELF) that plays your PS5's game and system audio on
 - **USB Bluetooth adapters:** Realtek RTL8761BU (bundled firmware) and CSR8510, plus the console chip.
 - **LDAC** on headsets that support it (990 / 660 / 330 kbps, adaptive bitrate).
 - **aptX, aptX HD and aptX LL** on headsets that advertise them (384 / 576 kbps, constant bitrate).
-- **LHDC v5** on headphones that offer it (opt-in), with adaptive bitrate; SBC and SBC HQ/XQ as before.
+- **LHDC v5** on headphones that offer it (opt-in), with adaptive bitrate.
+- **LC3plus** on headsets that advertise the Fraunhofer A2DP vendor codec
+  (48 kHz stereo, 10/5/2.5 ms frames, 320 kbps).
+- **FastStream** on headsets that advertise the CSR music direction
+  (fixed SBC joint stereo, bitpool 29, 72-byte padded frames, 216 kbps).
+  SBC and SBC HQ/XQ work as before.
 - **Adapter picker** in Settings with instant switching; one pairing shared across adapters.
 - Headset connect and disconnect auto mode.
 - Interface layout updates for TV use.
@@ -39,7 +44,7 @@ HearBridge PS5 is a payload (ELF) that plays your PS5's game and system audio on
 
 ## Install
 
-1. Download **HearBridge-1.6.2.elf** from the [latest release](https://github.com/johnneerdael/HearBridge-PS5/releases/latest).
+1. Download **HearBridge-1.7.0.elf** from the [latest release](https://github.com/johnneerdael/HearBridge-PS5/releases/latest).
 2. Send it to your ELF loader on port 9021.
 3. Open **http://&lt;console-ip&gt;:6767** or the **HearBridge** tile, then pair your headphones in **Settings**.
 
@@ -101,7 +106,8 @@ placed under `/data/hearbridge/firmware/`. Only RTL8761BU has been tested on har
 ## Codecs
 
 SBC always works. Auto uses the best codec the headset offers, in this
-order: **LHDC v5 / LDAC / aptX HD**, then **aptX / aptX LL**, then **SBC**.
+order: **LHDC v5 / LDAC / aptX HD**, then **aptX / aptX LL**, then
+**LC3plus**, then **SBC**. FastStream is manual-only and never Auto's pick.
 Every codec can also be picked by hand in **Settings -> Connection -> Codec**,
 per headset. Headsets that offer no vendor codec stay on SBC.
 
@@ -112,6 +118,19 @@ the console build adds no new runtime imports. It uses 48 kHz stereo, 16 or
 24-bit PCM, 5 ms frames and adaptive bitrate. Auto starts LHDC at 256 kbps, backs off immediately when the link
 congests, and probes back up so it settles at a stable rate for the current link.
 Lossless, low-latency (10 ms) and other optional LHDC features are not used.
+
+LC3plus uses Google's Apache-2.0
+[liblc3](https://github.com/google/liblc3), vendored in
+`src/third_party/liblc3`, with the LC3plus 2.5/5 ms modes enabled. It speaks
+the classic A2DP vendor codec (`0x08A9/0x0001`), not the LE Audio LC3
+profile. The encoder runs two mono `liblc3` instances for stereo, packs whole
+frames under the peer MTU and keeps the LC3plus 96 kHz RTP timestamp clock.
+See `docs/PROTOCOL-EXPANSION.md` for the BlueALSA reference and the format.
+
+FastStream is SBC with fixed parameters: 48 kHz joint stereo, 16 blocks,
+8 subbands, bitpool 29, each 71-byte frame padded to 72 bytes, three frames
+per raw media packet and no RTP header. It reuses the HearBridge SBC encoder
+and is never selected by Auto. See `docs/PROTOCOL-EXPANSION.md`.
 
 SBC HQ and SBC-XQ remain SBC-only choices. The codec picker greys out
 anything the connected headset does not advertise.
@@ -150,6 +169,10 @@ LDAC encoding uses [AOSP libldac](https://android.googlesource.com/platform/exte
 aptX and aptX HD encoding use [libfreeaptx](https://github.com/regularhunter/libfreeaptx)
 (LGPL-2.1+, derived from FFmpeg's aptX encoder). aptX LL shares the classic
 aptX 4-byte block path. See `src/third_party/libfreeaptx/COPYING`.
+
+LC3plus encoding uses [Google liblc3](https://github.com/google/liblc3)
+(Apache-2.0). See `src/third_party/liblc3/LICENSE`. The LC3plus name and any
+ETSI patent/licensing terms are separate from the Apache-2.0 code.
 
 ## License
 

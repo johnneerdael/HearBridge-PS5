@@ -93,6 +93,12 @@ static void avdtp_answer_remote(avdtp_session *s, unsigned scid,
             r[n++] = 0x07;
             memcpy(r + n, s->lhdc_cfg, LHDC_CIE_LEN);
             n += LHDC_CIE_LEN;
+        } else if (s->codec.codec == HB_CODEC_LC3PLUS) {
+            memcpy(r + n, s->lc3plus_cfg, HB_LC3PLUS_IE_LEN);
+            n += HB_LC3PLUS_IE_LEN;
+        } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
+            memcpy(r + n, s->faststream_cfg, HB_FASTSTREAM_IE_LEN);
+            n += HB_FASTSTREAM_IE_LEN;
         } else if (s->codec.codec == HB_CODEC_LDAC) {
             n += hb_ldac_build_ie(r + n, s->ldac_cfg);
         } else if (hb_aptx_is_codec(s->codec.codec)) {
@@ -364,9 +370,12 @@ static void log_hex_prefix(const char *tag, const unsigned char *p, int n, int m
  * for SBC; vendor codecs are opt-in. */
 static int sink_has_wanted(const avdtp_sink_info *sink, int want)
 {
-    if (want == HB_CODEC_AUTO) return sink->have_sbc || sink->have_lhdc;
+    if (want == HB_CODEC_AUTO)
+        return sink->have_sbc || sink->have_lhdc || sink->have_lc3plus;
     if (want == HB_CODEC_LDAC) return sink->have_ldac;
     if (want == HB_CODEC_LHDC) return sink->have_lhdc;
+    if (want == HB_CODEC_LC3PLUS) return sink->have_lc3plus;
+    if (want == HB_CODEC_FASTSTREAM) return sink->have_faststream;
     if (hb_aptx_is_codec(want)) {
         if (want == HB_CODEC_APTX) return sink->aptx.have_classic;
         if (want == HB_CODEC_APTX_HD) return sink->aptx.have_hd;
@@ -379,6 +388,8 @@ static const char *wanted_name(int want)
 {
     if (want == HB_CODEC_LDAC) return "LDAC";
     if (want == HB_CODEC_LHDC) return "LHDC";
+    if (want == HB_CODEC_LC3PLUS) return "LC3plus";
+    if (want == HB_CODEC_FASTSTREAM) return "FastStream";
     if (hb_aptx_is_codec(want)) return hb_aptx_name(want);
     return "SBC";
 }
@@ -418,6 +429,8 @@ static int pick_codec_config(avdtp_session *s, int want)
     uint8_t caps[4], lcfg[2], acfg[11];
     int sbc_ok, alen = 0, acodec;
     hb_ldac_caps lc;
+    lc3plus_config lpcfg;
+    faststream_config fscfg;
     lhdc_config lhcfg;
 
     /* Auto follows the user's priority: LHDC/LDAC/aptX HD, then aptX/LL,
@@ -438,6 +451,9 @@ static int pick_codec_config(avdtp_session *s, int want)
         } else if (s->have_aptx_sep && s->aptx_sep.aptx.have_ll) {
             s->sink = s->aptx_sep;
             want = HB_CODEC_APTX_LL;
+        } else if (s->have_lc3plus_sep) {
+            s->sink = s->lc3plus_sep;
+            want = HB_CODEC_LC3PLUS;
         } else if (s->have_sbc_sep) {
             s->sink = s->sbc_sep;
             want = HB_CODEC_SBC;
@@ -456,6 +472,8 @@ static int pick_codec_config(avdtp_session *s, int want)
         }
         sbc_ok = sbc_src && avdtp_sbc_pick(caps,
                             (want == HB_CODEC_LDAC || want == HB_CODEC_LHDC ||
+                             want == HB_CODEC_LC3PLUS ||
+                             want == HB_CODEC_FASTSTREAM ||
                              hb_aptx_is_codec(want))
                                 ? HB_CODEC_SBC : want,
                             s->no_xq, &s->codec, &sbc_why, s->held_codec,
@@ -527,6 +545,65 @@ static int pick_codec_config(avdtp_session *s, int want)
         }
     }
 
+    if (s->sink.have_lc3plus || s->have_lc3plus_sep) {
+        s->codec.avail |= 1 << HB_CODEC_LC3PLUS;
+        if (want == HB_CODEC_LC3PLUS) {
+            /* LC3plus is often on its own SEP; move to it if needed. */
+            if (!s->sink.have_lc3plus && s->have_lc3plus_sep)
+                s->sink = s->lc3plus_sep;
+            if (hb_lc3plus_pick(&s->sink.lc3plus, &lpcfg, &why)) {
+                s->codec.codec = HB_CODEC_LC3PLUS;
+                s->codec.name = "LC3plus";
+                s->codec.ceil = 0;
+                s->codec.lc3plus = lpcfg;
+                memcpy(s->codec.cfg, lpcfg.cfg, HB_LC3PLUS_IE_LEN);
+                s->codec.cfg_len = HB_LC3PLUS_IE_LEN;
+                memcpy(s->lc3plus_cfg, lpcfg.cfg, HB_LC3PLUS_IE_LEN);
+                s->lc3plus_cfg_len = HB_LC3PLUS_IE_LEN;
+                s->sink.sample_rate = 48000;
+                s->sink.channels = 2;
+                s->sink.joint_stereo = 0;
+                log_line("codec: LC3plus 48 kHz stereo, %d ms frames selected%s",
+                         lpcfg.frame_us / 1000,
+                         want == HB_CODEC_AUTO ? " for Auto" : "");
+                return 1;
+            }
+            log_line("lc3plus: NOT SUPPORTED: %s", why ? why : "?");
+            log_line("lc3plus: falling back to SBC");
+        }
+    } else if (want == HB_CODEC_LC3PLUS) {
+        log_line("lc3plus: the headset did not advertise LC3plus — falling back to SBC");
+    }
+
+    /* FastStream is never Auto's pick, like BlueCaster and PipeWire. */
+    if (s->sink.have_faststream || s->have_faststream_sep) {
+        s->codec.avail |= 1 << HB_CODEC_FASTSTREAM;
+        if (want == HB_CODEC_FASTSTREAM) {
+            if (!s->sink.have_faststream && s->have_faststream_sep)
+                s->sink = s->faststream_sep;
+            if (hb_faststream_pick(&s->sink.faststream, &fscfg, &why)) {
+                s->codec.codec = HB_CODEC_FASTSTREAM;
+                s->codec.name = "FastStream";
+                s->codec.ceil = 0;
+                s->codec.faststream = fscfg;
+                memcpy(s->codec.cfg, fscfg.cfg, HB_FASTSTREAM_IE_LEN);
+                s->codec.cfg_len = HB_FASTSTREAM_IE_LEN;
+                memcpy(s->faststream_cfg, fscfg.cfg, HB_FASTSTREAM_IE_LEN);
+                s->faststream_cfg_len = HB_FASTSTREAM_IE_LEN;
+                s->sink.sample_rate = 48000;
+                s->sink.channels = 2;
+                s->sink.joint_stereo = 1;
+                log_line("codec: FastStream 48 kHz stereo selected "
+                         "(SBC joint, bitpool 29, 72-byte frames)");
+                return 1;
+            }
+            log_line("faststream: NOT SUPPORTED: %s", why ? why : "?");
+            log_line("faststream: falling back to SBC");
+        }
+    } else if (want == HB_CODEC_FASTSTREAM) {
+        log_line("faststream: the headset did not advertise FastStream — falling back to SBC");
+    }
+
     if (s->sink.have_lhdc || s->have_lhdc_sep) {
         s->codec.avail |= 1 << HB_CODEC_LHDC;
         if (want == HB_CODEC_LHDC || want == HB_CODEC_AUTO) {
@@ -566,7 +643,7 @@ static int pick_codec_config(avdtp_session *s, int want)
                  sbc_why ? sbc_why : "?", caps[0]);
         return 0;
     }
-    log_line("codec: sink takes %s%s%s%s%s%s%s%s; asked %s -> %s (bitpool up to %d)",
+    log_line("codec: sink takes %s%s%s%s%s%s%s%s%s%s; asked %s -> %s (bitpool up to %d)",
              "SBC", (s->codec.avail & (1 << HB_CODEC_SBC_HQ)) ? ", SBC HQ" : "",
              (s->codec.avail & (1 << HB_CODEC_SBC_XQ)) ? ", SBC-XQ" : "",
              (s->codec.avail & (1 << HB_CODEC_LDAC)) ? ", LDAC" : "",
@@ -574,6 +651,8 @@ static int pick_codec_config(avdtp_session *s, int want)
              (s->codec.avail & (1 << HB_CODEC_APTX_HD)) ? ", aptX HD" : "",
              (s->codec.avail & (1 << HB_CODEC_APTX_LL)) ? ", aptX LL" : "",
              (s->codec.avail & (1 << HB_CODEC_LHDC)) ? ", LHDC" : "",
+             (s->codec.avail & (1 << HB_CODEC_LC3PLUS)) ? ", LC3plus" : "",
+             (s->codec.avail & (1 << HB_CODEC_FASTSTREAM)) ? ", FastStream" : "",
              hb_codec_key(want), s->codec.name, s->codec.ceil);
     return 1;
 }
@@ -587,6 +666,14 @@ static int build_codec_element(const avdtp_session *s, unsigned char *p)
         p[0] = 0x07;                       /* Media Codec */
         memcpy(p + 1, s->lhdc_cfg, LHDC_CIE_LEN);
         return 1 + LHDC_CIE_LEN;
+    }
+    if (s->codec.codec == HB_CODEC_LC3PLUS) {
+        memcpy(p, s->lc3plus_cfg, HB_LC3PLUS_IE_LEN);
+        return HB_LC3PLUS_IE_LEN;
+    }
+    if (s->codec.codec == HB_CODEC_FASTSTREAM) {
+        memcpy(p, s->faststream_cfg, HB_FASTSTREAM_IE_LEN);
+        return HB_FASTSTREAM_IE_LEN;
     }
     if (s->codec.codec == HB_CODEC_LDAC)
         return hb_ldac_build_ie(p, s->ldac_cfg);
@@ -734,6 +821,8 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
         s->have_sbc_sep = 0;
         s->have_ldac_sep = 0;
         s->have_aptx_sep = 0;
+        s->have_lc3plus_sep = 0;
+        s->have_faststream_sep = 0;
         s->avail_mask = 0;
         {
         int sbc_score = 99;
@@ -791,8 +880,20 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
                 s->aptx_sep = s->sink;
                 s->have_aptx_sep = 1;
             }
+            if (s->sink.have_lc3plus && !s->have_lc3plus_sep) {
+                s->lc3plus_sep = s->sink;
+                s->have_lc3plus_sep = 1;
+                log_line("avdtp: LC3plus on SEP %d (kept for later)", seid);
+            }
+            if (s->sink.have_faststream && !s->have_faststream_sep) {
+                s->faststream_sep = s->sink;
+                s->have_faststream_sep = 1;
+                log_line("avdtp: FastStream on SEP %d (kept for later)", seid);
+            }
             if (s->sink.have_lhdc) s->avail_mask |= 1 << HB_CODEC_LHDC;
             if (s->sink.have_ldac) s->avail_mask |= 1 << HB_CODEC_LDAC;
+            if (s->sink.have_lc3plus) s->avail_mask |= 1 << HB_CODEC_LC3PLUS;
+            if (s->sink.have_faststream) s->avail_mask |= 1 << HB_CODEC_FASTSTREAM;
             if (s->sink.aptx.have_classic) s->avail_mask |= 1 << HB_CODEC_APTX;
             if (s->sink.aptx.have_hd) s->avail_mask |= 1 << HB_CODEC_APTX_HD;
             if (s->sink.aptx.have_ll) s->avail_mask |= 1 << HB_CODEC_APTX_LL;
@@ -872,8 +973,18 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
                     s->aptx_sep = s->sink;
                     s->have_aptx_sep = 1;
                 }
+                if (s->sink.have_lc3plus && !s->have_lc3plus_sep) {
+                    s->lc3plus_sep = s->sink;
+                    s->have_lc3plus_sep = 1;
+                }
+                if (s->sink.have_faststream && !s->have_faststream_sep) {
+                    s->faststream_sep = s->sink;
+                    s->have_faststream_sep = 1;
+                }
                 if (s->sink.have_lhdc) s->avail_mask |= 1 << HB_CODEC_LHDC;
                 if (s->sink.have_ldac) s->avail_mask |= 1 << HB_CODEC_LDAC;
+                if (s->sink.have_lc3plus) s->avail_mask |= 1 << HB_CODEC_LC3PLUS;
+                if (s->sink.have_faststream) s->avail_mask |= 1 << HB_CODEC_FASTSTREAM;
                 if (s->sink.aptx.have_classic) s->avail_mask |= 1 << HB_CODEC_APTX;
                 if (s->sink.aptx.have_hd) s->avail_mask |= 1 << HB_CODEC_APTX_HD;
                 if (s->sink.aptx.have_ll) s->avail_mask |= 1 << HB_CODEC_APTX_LL;
@@ -890,14 +1001,16 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
             return 0;
         }
     }
-    log_line("avdtp: sink %d, SBC caps %02x %02x, bitpool %u-%u%s%s%s%s%s",
+    log_line("avdtp: sink %d, SBC caps %02x %02x, bitpool %u-%u%s%s%s%s%s%s%s",
              s->sink.seid, s->sink.sbc_caps[0], s->sink.sbc_caps[1],
              (unsigned)s->sink.bitpool_min, (unsigned)s->sink.bitpool_max,
              s->sink.have_ldac ? ", LDAC" : "",
              s->sink.aptx.have_classic ? ", aptX" : "",
              s->sink.aptx.have_hd ? ", aptX HD" : "",
              s->sink.aptx.have_ll ? ", aptX LL" : "",
-             s->sink.have_lhdc ? ", LHDC" : "");
+             s->sink.have_lhdc ? ", LHDC" : "",
+             s->sink.have_lc3plus ? ", LC3plus" : "",
+             s->sink.have_faststream ? ", FastStream" : "");
 
     if (!pick_codec_config(s, s->want_codec)) {
         s->unsupported_format = 1;
@@ -937,6 +1050,24 @@ set_config:
                      s->codec.lhdc.sample_rate, s->codec.lhdc.bits,
                      lhdc_quality_kbps(s->codec.lhdc.quality),
                      s->codec.lhdc.min_kbps, s->codec.lhdc.max_kbps);
+        } else if (s->codec.codec == HB_CODEC_LC3PLUS) {
+            log_line("avdtp: LC3plus config %d ms, 48 kHz stereo (IE %02x %02x "
+                     "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x)",
+                     s->codec.lc3plus.frame_us / 1000,
+                     s->lc3plus_cfg[0], s->lc3plus_cfg[1], s->lc3plus_cfg[2],
+                     s->lc3plus_cfg[3], s->lc3plus_cfg[4], s->lc3plus_cfg[5],
+                     s->lc3plus_cfg[6], s->lc3plus_cfg[7], s->lc3plus_cfg[8],
+                     s->lc3plus_cfg[9], s->lc3plus_cfg[10], s->lc3plus_cfg[11],
+                     s->lc3plus_cfg[12], s->lc3plus_cfg[13]);
+        } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
+            log_line("avdtp: FastStream config %02x %02x %02x %02x %02x %02x "
+                     "%02x %02x %02x %02x %02x %02x (48 kHz music)",
+                     s->faststream_cfg[0], s->faststream_cfg[1],
+                     s->faststream_cfg[2], s->faststream_cfg[3],
+                     s->faststream_cfg[4], s->faststream_cfg[5],
+                     s->faststream_cfg[6], s->faststream_cfg[7],
+                     s->faststream_cfg[8], s->faststream_cfg[9],
+                     s->faststream_cfg[10], s->faststream_cfg[11]);
         } else if (s->codec.codec == HB_CODEC_LDAC) {
             log_line("avdtp: LDAC config %02x %02x (48 kHz stereo)",
                      s->ldac_cfg[0], s->ldac_cfg[1]);
@@ -1082,6 +1213,13 @@ start_step:
         log_line("avdtp: streaming LHDC %d Hz, %d kbps",
                  s->sink.sample_rate,
                  lhdc_quality_kbps(s->codec.lhdc.quality));
+    } else if (s->codec.codec == HB_CODEC_LC3PLUS) {
+        log_line("avdtp: streaming LC3plus %d Hz stereo, %d ms frames",
+                 s->sink.sample_rate ? s->sink.sample_rate : 48000,
+                 s->codec.lc3plus.frame_us / 1000);
+    } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
+        log_line("avdtp: streaming FastStream %d Hz stereo, 3 frames/packet",
+                 s->sink.sample_rate ? s->sink.sample_rate : 48000);
     } else if (s->codec.codec == HB_CODEC_LDAC) {
         log_line("avdtp: streaming LDAC %d Hz stereo",
                  s->sink.sample_rate ? s->sink.sample_rate : 48000);
@@ -1188,6 +1326,8 @@ int avdtp_switch_codec(avdtp_session *s, int want_codec, int no_xq)
     s->remote_open = 0;
     s->remote_lhdc_len = 0;
     s->lhdc_cfg_len = 0;
+    s->lc3plus_cfg_len = 0;
+    s->faststream_cfg_len = 0;
     if (s->media_scid) {
         btlink_chan_close(s->link, s->media_scid);
         s->media_scid = 0;

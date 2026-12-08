@@ -268,7 +268,22 @@ int main(int argc, char **argv)
     CHECK(!strncmp(out, "HTTP/1.1 409", 12) && c.codec_pref == 8,
           "codec: LHDC headset without SBC HQ -> 409, LHDC kept");
     post(&c, "/api/codec?mode=9");
-    CHECK(!strncmp(out, "HTTP/1.1 400", 12) && c.codec_pref == 8, "codec: unknown mode -> 400");
+    CHECK(!strncmp(out, "HTTP/1.1 409", 12) && c.codec_pref == 8,
+          "codec: LC3plus not advertised -> 409, LHDC kept");
+    c.codec_avail |= (1 << 9);
+    post(&c, "/api/codec?mode=9");
+    CHECK(c.codec_pref == 9 && strstr(out, "\"codec_pref\":9"),
+          "codec: LC3plus picked + saved per headset");
+    post(&c, "/api/codec?mode=10");
+    CHECK(!strncmp(out, "HTTP/1.1 409", 12) && c.codec_pref == 9,
+          "codec: FastStream not advertised -> 409, LC3plus kept");
+    c.codec_avail |= (1 << 10);
+    post(&c, "/api/codec?mode=10");
+    CHECK(c.codec_pref == 10 && strstr(out, "\"codec_pref\":10"),
+          "codec: FastStream picked + saved per headset");
+    post(&c, "/api/codec?mode=11");
+    CHECK(!strncmp(out, "HTTP/1.1 400", 12) && c.codec_pref == 10,
+          "codec: unknown mode -> 400");
     c.prefs_dirty = 0;
     post(&c, "/api/eq?on=1&b0=6&b4=-40");
     CHECK(c.eq_on && c.eq_db[0] == 6 && c.eq_db[4] == -12 && c.prefs_dirty && c.eq_seq &&

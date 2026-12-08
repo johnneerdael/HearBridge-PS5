@@ -6,7 +6,8 @@
 #include <sys/stat.h>
 
 static const char *const g_codec_keys[HB_CODEC_N] = {
-    "auto", "sbc", "hq", "xq", "ldac", "aptx", "aptxhd", "aptxll", "lhdc"
+    "auto", "sbc", "hq", "xq", "ldac", "aptx", "aptxhd", "aptxll", "lhdc",
+    "lc3plus", "faststream"
 };
 
 const char *hb_codec_key(int codec)

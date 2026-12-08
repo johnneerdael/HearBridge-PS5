@@ -8,7 +8,7 @@ BUILD ?= build/ps5
 
 CFLAGS  := -std=c11 -Wall -Wextra -O2 -Isrc -Isrc/bt -Isrc/a2dp \
            -Isrc/third_party/libldac/inc -Isrc/third_party/libldac/src \
-           -Isrc/third_party/libfreeaptx
+           -Isrc/third_party/libfreeaptx -Isrc/third_party/liblc3/include
 
 # One build for every firmware. Keep the DT_NEEDED list and its order the
 # same as 1.0.2 (SystemService first): the payload runtime loads these
@@ -28,6 +28,10 @@ LHDC_SRCS := \
 	$(LHDC)/src/lhdcv5_cirbuf.c $(LHDC)/src/lhdcv5_fft.c $(LHDC)/src/lhdcv5_freq.c \
 	$(LHDC)/src/lhdcv5_header.c $(LHDC)/src/lhdcv5_level.c $(LHDC)/src/lhdcv5_math.c \
 	$(LHDC)/src/lhdcv5_process.c $(LHDC)/src/lhdcv5_tables.c $(LHDC)/src/lhdcv5_workspace.c
+# 1.7.0: LC3plus A2DP source using Google's liblc3 (the LC3plus 2.5/5 ms and
+# 10 ms modes are part of the same library).
+LC3PLUS := src/third_party/liblc3
+LC3PLUS_SRCS := $(wildcard $(LC3PLUS)/src/*.c)
 
 SRCS := \
 	src/util.c src/stop.c src/log.c src/lock.c src/notify.c src/avcap2.c \
@@ -38,7 +42,7 @@ SRCS := \
 	src/a2dp/headset_ini.c src/a2dp/sbc_enc.c src/a2dp/rate.c \
 	src/a2dp/ldac.c src/a2dp/ldac_enc.c \
 	src/a2dp/aptx.c src/a2dp/aptx_enc.c src/third_party/libfreeaptx/freeaptx.c \
-	src/a2dp/lhdc.c $(LHDC_SRCS) \
+	src/a2dp/lhdc.c $(LHDC_SRCS) src/a2dp/lc3plus.c src/a2dp/faststream.c $(LC3PLUS_SRCS) \
 	src/third_party/libldac/src/ldaclib.c src/third_party/libldac/src/ldacBT.c src/a2dp/linktune.c src/a2dp/eq.c src/tile.c src/tile_sys.c src/utf8.c src/linkq.c src/gameprof.c src/game_sys.c src/backup.c src/alerts.c src/rest_sys.c src/dynmod.c src/a2dp/night.c src/a2dp/devclass.c src/a2dp/paired.c src/takeover.c \
 	src/main.c
 
@@ -61,6 +65,12 @@ $(BUILD)/third_party/lhdcv5/src/%.o: $(LHDC)/src/%.c $(LHDC)/include/lhdcv5_enc.
 
 # version.h is the single source: any bump must rebuild every translation unit
 # that can embed HEARBRIDGE_VERSION (main, http, ctl path, …).
+# liblc3 needs the LC3plus extensions enabled (2.5/5 ms) but not 96 kHz HR.
+# Keep fast-math local to this library, as its Makefile does.
+$(BUILD)/third_party/liblc3/src/%.o: src/third_party/liblc3/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -O3 -ffast-math -DLC3_PLUS=1 -DLC3_PLUS_HR=0 -c -o $@ $<
+
 $(BUILD)/%.o: src/%.c src/version.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<

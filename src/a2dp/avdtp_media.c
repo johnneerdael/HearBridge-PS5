@@ -2,6 +2,7 @@
  * tests build the exact bytes the console sends. Developed by X-F1REBALL-X. */
 #include "avdtp.h"
 #include "hsprefs.h"
+#include "lc3plus.h"
 #include "ldac.h"
 
 #ifdef HB_AVDTP_MEDIA_TEST
@@ -14,13 +15,16 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Media Codec service category (0x07): SBC, LHDC v5, LDAC and the aptX
- * family. LHDC is a vendor element whose information element starts with
- * its own LOSC (13), so it must be tested before SBC. Pure (no link I/O). */
+/* Media Codec service category (0x07): SBC, LHDC v5, LDAC, LC3plus and
+ * the aptX family. LHDC is a vendor element whose information element
+ * starts with its own LOSC (13), so it must be tested before SBC. Pure
+ * (no link I/O). */
 int avdtp_parse_codec_caps(const unsigned char *caps, int len, avdtp_sink_info *sink)
 {
     int i = 0, found = 0;
     hb_ldac_caps lc;
+    hb_lc3plus_caps lcp;
+    hb_faststream_caps fsc;
 
     sink->delay_report = 0;
     while (i + 1 < len) {
@@ -79,6 +83,20 @@ int avdtp_parse_codec_caps(const unsigned char *caps, int len, avdtp_sink_info *
                   sink->aptx.have_classic ? sink->aptx.classic[0] : 0,
                   sink->aptx.have_hd ? sink->aptx.hd[0] : 0,
                   sink->aptx.have_ll ? sink->aptx.ll[0] : 0);
+    }
+    if (hb_lc3plus_parse_caps(caps, len, &lcp)) {
+        sink->have_lc3plus = 1;
+        sink->lc3plus = lcp;
+        found = 1;
+        MEDIA_LOG("avdtp: LC3plus frame durations %#x, channels %#x, rates %#x",
+                  lcp.frame_duration, lcp.channel_mode, lcp.sampling_freq);
+    }
+    if (hb_faststream_parse_caps(caps, len, &fsc)) {
+        sink->have_faststream = 1;
+        sink->faststream = fsc;
+        found = 1;
+        MEDIA_LOG("avdtp: FastStream direction %#x, music rates %#x",
+                  fsc.direction, fsc.music_rate);
     }
     return found;
 }
@@ -181,14 +199,16 @@ int avdtp_build_media(avdtp_session *s, const unsigned char *sbc_frames, int len
     int nf = n_sbc_frames > 0 ? n_sbc_frames : 1;
     int codec = s ? s->codec.codec : HB_CODEC_SBC;
     int lhdc = codec == HB_CODEC_LHDC;
+    int lc3plus = codec == HB_CODEC_LC3PLUS;
     int hdr = lhdc ? 14 : 13;
 
     if (!s || len <= 0) return 0;
 
-    /* Classic aptX and aptX LL send raw coded frames: their payload format
-     * has no RTP header and no A2DP frame-count octet. aptX HD uses the
-     * 12-byte RTP header but, unlike SBC/LDAC, no frame-count octet. */
-    if (codec == HB_CODEC_APTX || codec == HB_CODEC_APTX_LL) {
+    /* Classic aptX, aptX LL and FastStream send raw coded frames: their
+     * payload format has no RTP header and no A2DP frame-count octet.
+     * aptX HD uses the 12-byte RTP header but no frame-count octet. */
+    if (codec == HB_CODEC_APTX || codec == HB_CODEC_APTX_LL ||
+        codec == HB_CODEC_FASTSTREAM) {
         if (len > pkt_max) return 0;
         memcpy(pkt, sbc_frames, (size_t)len);
         return len;
@@ -217,12 +237,18 @@ int avdtp_build_media(avdtp_session *s, const unsigned char *sbc_frames, int len
         /* AOSP layer_specific = (sequence << 8) | (frames << 2). */
         pkt[12] = (unsigned char)((nf << 2) & 0xFF);
         pkt[13] = (unsigned char)(s->lhdc_seq++);
+    } else if (lc3plus) {
+        /* One octet: bits 3:0 frame count, bits 7:4 fragmentation flags.
+         * We never fragment: whole stereo frames only. */
+        pkt[12] = (unsigned char)(nf & 0x0F);
     } else if (hdr == 13) {            /* A2DP SBC/LDAC payload header */
         pkt[12] = (unsigned char)(nf & 0x0F);
     }
     memcpy(pkt + hdr, sbc_frames, (size_t)len);
     s->rtp_seq++;
-    s->rtp_ts += (uint32_t)(samples_in_packet > 0 ? samples_in_packet : 128);
+    /* LC3plus runs its RTP clock at 96 kHz even with 48 kHz PCM. */
+    s->rtp_ts += (uint32_t)(samples_in_packet > 0 ? samples_in_packet : 128) *
+                 (lc3plus ? 2U : 1U);
     return hdr + len;
 }
 

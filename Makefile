@@ -15,7 +15,7 @@ VERSION := $(shell sed -n 's/^\#define HEARBRIDGE_VERSION "\(.*\)"/\1/p' src/ver
 
 BUILD := build
 
-.PHONY: all ps5 send clean test test-lhdc test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control webpage test-tile test-devices test-rate icon test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log rtl-fw
+.PHONY: all ps5 send clean test test-lhdc test-lc3plus test-faststream test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control webpage test-tile test-devices test-rate icon test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log rtl-fw
 
 all: ps5
 
@@ -42,23 +42,56 @@ test-sbc:
 # LHDC v5: capability bytes + encoder bitstream (hash from the AOSP Rust
 # reference) + the 2-byte LHDC media header.
 LHDC_SRCS := $(wildcard src/third_party/lhdcv5/src/*.c)
+LC3PLUS_SRCS := $(wildcard src/third_party/liblc3/src/*.c)
+LC3PLUS_TEST_CFLAGS := -ffast-math -DLC3_PLUS=1 -DLC3_PLUS_HR=0 \
+	-Isrc/third_party/liblc3/include
+LC3PLUS_TEST_SRCS := src/a2dp/lc3plus.c src/a2dp/faststream.c src/a2dp/sbc_enc.c \
+	$(LC3PLUS_SRCS)
 test-lhdc:
 	@mkdir -p $(BUILD)/host
 	cc -std=c11 -Wall -Wextra -O2 -fwrapv -fno-strict-aliasing -ffp-contract=off \
 		-DLHDCV5_MAX_SAMPLE_RATE=48000 -D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+		$(LC3PLUS_TEST_CFLAGS) \
 		-Isrc -Isrc/bt -Isrc/a2dp -Isrc/third_party/lhdcv5/include -Isrc/third_party/lhdcv5/src \
-		tests/test_lhdc.c src/a2dp/lhdc.c src/a2dp/avdtp_media.c src/a2dp/ldac.c src/a2dp/aptx.c $(LHDC_SRCS) -lm \
+		tests/test_lhdc.c tests/stub_log.c src/a2dp/lhdc.c src/a2dp/avdtp_media.c src/a2dp/ldac.c src/a2dp/aptx.c $(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) -lm \
 		-o $(BUILD)/host/test_lhdc
 	$(BUILD)/host/test_lhdc
+
+# LC3plus: A2DP capability element, liblc3 stereo encoder, media header and
+# the 96 kHz RTP clock. The codec is Google's Apache-2.0 liblc3.
+test-lc3plus:
+	@mkdir -p $(BUILD)/host
+	cc -std=c11 -Wall -Wextra -O2 -ffast-math -DLC3_PLUS=1 -DLC3_PLUS_HR=0 \
+		-D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+		-Isrc -Isrc/bt -Isrc/a2dp -Isrc/third_party/liblc3/include \
+		-Isrc/third_party/lhdcv5/include -Isrc/third_party/lhdcv5/src \
+		tests/test_lc3plus.c tests/stub_log.c src/a2dp/avdtp_media.c \
+		src/a2dp/ldac.c src/a2dp/aptx.c src/a2dp/lhdc.c src/hsprefs.c \
+		$(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) -lm -o $(BUILD)/host/test_lc3plus
+	$(BUILD)/host/test_lc3plus
+
+# FastStream: CSR vendor caps, fixed SBC wrapper, 72-byte padding and raw
+# three-frame media packets.
+test-faststream:
+	@mkdir -p $(BUILD)/host
+	cc -std=c11 -Wall -Wextra -O2 $(LC3PLUS_TEST_CFLAGS) \
+		-D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+		-Isrc -Isrc/bt -Isrc/a2dp -Isrc/third_party/lhdcv5/include \
+		-Isrc/third_party/lhdcv5/src \
+		tests/test_faststream.c tests/stub_log.c src/a2dp/avdtp_media.c src/a2dp/ldac.c \
+		src/a2dp/aptx.c src/a2dp/lhdc.c src/hsprefs.c $(LHDC_SRCS) \
+		$(LC3PLUS_TEST_SRCS) -lm -o $(BUILD)/host/test_faststream
+	$(BUILD)/host/test_faststream
 
 # Media path: console SBC config + RTP builder -> media_dump.bin -> checker.
 test-dump:
 	@mkdir -p $(BUILD)/host
 	cc -std=c11 -Wall -Wextra -O2 -fwrapv -fno-strict-aliasing -ffp-contract=off \
 		-DLHDCV5_MAX_SAMPLE_RATE=48000 -D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+		$(LC3PLUS_TEST_CFLAGS) \
 		-Isrc -Isrc/a2dp -Isrc/bt -Isrc/third_party/lhdcv5/include -Isrc/third_party/lhdcv5/src \
-		tests/test_media_dump.c src/a2dp/avdtp_media.c src/a2dp/sbc_enc.c src/a2dp/lhdc.c src/a2dp/ldac.c src/a2dp/aptx.c \
-		$(LHDC_SRCS) -lm -o $(BUILD)/host/test_media_dump
+		tests/test_media_dump.c src/a2dp/avdtp_media.c src/a2dp/lhdc.c src/a2dp/ldac.c src/a2dp/aptx.c \
+		$(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) -lm -o $(BUILD)/host/test_media_dump
 	$(BUILD)/host/test_media_dump $(BUILD)/host/media_dump.bin 200
 	python3 tests/decode_dump $(BUILD)/host/media_dump.bin $(BUILD)/host/media_dump.wav --expect-hz 1000
 	$(BUILD)/host/test_media_dump $(BUILD)/host/media_dump_xq.bin 200 xq
@@ -69,8 +102,9 @@ test-ldac:
 	@mkdir -p $(BUILD)/host
 	cc -std=c11 -Wall -Wextra -O2 -fwrapv -fno-strict-aliasing -ffp-contract=off \
 	  -DLHDCV5_MAX_SAMPLE_RATE=48000 -D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+	  $(LC3PLUS_TEST_CFLAGS) \
 	  -Isrc -Isrc/a2dp -Isrc/bt -Isrc/third_party/lhdcv5/include -Isrc/third_party/lhdcv5/src \
-	  tests/test_ldac.c src/a2dp/ldac.c src/a2dp/aptx.c src/a2dp/avdtp_media.c src/a2dp/lhdc.c $(LHDC_SRCS) \
+	  tests/test_ldac.c tests/stub_log.c src/a2dp/ldac.c src/a2dp/aptx.c src/a2dp/avdtp_media.c src/a2dp/lhdc.c $(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) \
 	  -lm -o $(BUILD)/host/test_ldac
 	$(BUILD)/host/test_ldac
 
@@ -90,10 +124,11 @@ test-aptx:
 	@mkdir -p $(BUILD)/host
 	cc -std=c11 -Wall -Wextra -O2 -fwrapv -fno-strict-aliasing -ffp-contract=off \
 	  -DLHDCV5_MAX_SAMPLE_RATE=48000 -D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+	  $(LC3PLUS_TEST_CFLAGS) \
 	  -Isrc -Isrc/a2dp -Isrc/bt -Isrc/third_party/libfreeaptx \
 	  -Isrc/third_party/lhdcv5/include -Isrc/third_party/lhdcv5/src \
-	  tests/test_aptx.c src/a2dp/aptx.c src/a2dp/aptx_enc.c src/a2dp/ldac.c \
-	  src/a2dp/avdtp_media.c src/a2dp/lhdc.c $(LHDC_SRCS) src/third_party/libfreeaptx/freeaptx.c \
+	  tests/test_aptx.c tests/stub_log.c src/a2dp/aptx.c src/a2dp/aptx_enc.c src/a2dp/ldac.c \
+	  src/a2dp/avdtp_media.c src/a2dp/lhdc.c $(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) src/third_party/libfreeaptx/freeaptx.c \
 	  -lm -o $(BUILD)/host/test_aptx
 	$(BUILD)/host/test_aptx
 
@@ -150,7 +185,7 @@ rtl-fw:
 
 # Every host test runs, even after one fails; the failures are listed at the
 # end and make test fails if there was any.
-TESTS := test-lhdc test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control test-tile test-devices test-rate test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log
+TESTS := test-lhdc test-lc3plus test-faststream test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control test-tile test-devices test-rate test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log
 
 test:
 	@failed=""; for t in $(TESTS); do $(MAKE) --no-print-directory $$t || failed="$$failed $$t"; done; \

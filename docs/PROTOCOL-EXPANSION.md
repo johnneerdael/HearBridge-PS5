@@ -133,6 +133,8 @@ PS5 port:
   348 bytes), and the RTP timestamp/SSRC.
 - `aptx-native` still gives a C ABI, but the implementation remains Rust;
   it is not a C library.
+- The current work is on `feat/aptx-adaptive-ps5`; the 1.7.0 release
+  contains LC3plus and FastStream, not aptX Adaptive.
 
 aptX LL is already supported in HearBridge 1.6.x through
 `src/a2dp/aptx.c` + libfreeaptx:

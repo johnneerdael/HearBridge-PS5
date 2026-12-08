@@ -39,8 +39,6 @@ HearBridge PS5 is a payload (ELF) that plays your PS5's game and system audio on
   the PS5. 48 kHz stereo, R1/R2 tables, 656-byte HQ or 348-byte LL packets.
   SBC and SBC HQ/XQ work as before.
 
-> aptX Adaptive HQ/LL is on the `feat/aptx-adaptive-ps5` branch. The
-> published 1.7.0 release contains LC3plus and FastStream, not aptX Adaptive.
 - **Adapter picker** in Settings with instant switching; one pairing shared across adapters.
 - Headset connect and disconnect auto mode.
 - Interface layout updates for TV use.
@@ -48,9 +46,13 @@ HearBridge PS5 is a payload (ELF) that plays your PS5's game and system audio on
 - Side menu (Home, Headsets, Sound & games, Connection, Backup) that fits the TV with no scrolling, plus a phone layout with a bottom menu.
 - Game profiles, battery percent, night mode and one-tap headset switching.
 
+> New in **1.8.0**: aptX Adaptive HQ/LL is included on `main` and in the
+> release ELF. It passes reference, host and PS5 build checks, but remains
+> experimental until tested with a real PS5 and compatible headset.
+
 ## Install
 
-1. Download **HearBridge-1.7.0.elf** from the [latest release](https://github.com/johnneerdael/HearBridge-PS5/releases/latest).
+1. Download **HearBridge-1.8.0.elf** from the [latest release](https://github.com/johnneerdael/HearBridge-PS5/releases/latest).
 2. Send it to your ELF loader on port 9021.
 3. Open **http://&lt;console-ip&gt;:6767** or the **HearBridge** tile, then pair your headphones in **Settings**.
 

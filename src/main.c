@@ -2277,6 +2277,7 @@ typedef struct {
     faststream_enc *fenc; /* FastStream SBC wrapper (the others are NULL then) */
     void *aadenc;        /* aptX Adaptive Rust encoder (the others are NULL then) */
     hb_aptx_adaptive_info aadinfo;
+    hb_aptx_adaptive_capture aadcapture;
     int lq, lq_min, lq_max; /* LHDC quality index ladder */
     long l_last_drops;
     int l_stable_s;         /* calm seconds since the last change */
@@ -2518,46 +2519,45 @@ static void tune_link(packer *p, long now)
     l_sent = sent; l_cred = cred; l_drop = drops; l_t = now;
 }
 
+static void packer_aptx_adaptive_packet(void *ctx, const uint8_t *packet,
+                                       int bytes, const hb_aptx_adaptive_info *info)
+{
+    packer *p = ctx;
+
+    p->aadinfo = *info;
+    p->samples_per = (int)info->samples_per_channel;
+    if (avdtp_send_media(p->av, packet, bytes, p->samples_per, 1)) {
+        p->pkts++;
+        p->frames++;
+        p->last_ok_ms = now_ms();
+        p->fails = 0;
+        p->wd_rebinds = 0;
+    } else {
+        p->fails++;
+    }
+    p->per_pkt = 1;
+    p->pkt_ms = (int)info->period_ms;
+    if (p->pkt_ms < 1) p->pkt_ms = 1;
+    btlink_set_media_pace(p->link, p->pkt_ms);
+    {
+        int cap = hb_media_queue_cap(p->pkt_ms, p->queue_ms);
+        if (cap != btlink_media_cap(p->link))
+            btlink_set_media_cap(p->link, cap);
+    }
+    p->bl_sum += btlink_tx_backlog(p->link);
+    p->bl_n++;
+}
+
 /* Encode pcm[frames] and send full packets. Returns 0 on encode error. */
 static int packer_feed(packer *p, const int16_t *pcm, int frames)
 {
     int off = 0;
 
     if (p->aadenc) {
-        while (off < frames) {
-            uint32_t used = 0;
-            int n = hb_aptx_adaptive_encode_s16(p->aadenc, pcm + off * 2,
-                                                (uint32_t)(frames - off),
-                                                p->buf, (int)sizeof p->buf,
-                                                &used);
-            off += (int)used;
-            if (n < 0) {
-                log_line("media: aptX Adaptive encode error");
-                return 0;
-            }
-            if (n > 0) {
-                if (avdtp_send_media(p->av, p->buf, n, p->samples_per, 1)) {
-                    p->pkts++;
-                    p->frames++;
-                    p->last_ok_ms = now_ms();
-                    p->fails = 0;
-                    p->wd_rebinds = 0;
-                } else {
-                    p->fails++;
-                }
-                p->per_pkt = 1;
-                p->pkt_ms = (int)p->aadinfo.period_ms;
-                if (p->pkt_ms < 1) p->pkt_ms = 1;
-                btlink_set_media_pace(p->link, p->pkt_ms);
-                {
-                    int cap = hb_media_queue_cap(p->pkt_ms, p->queue_ms);
-                    if (cap != btlink_media_cap(p->link))
-                        btlink_set_media_cap(p->link, cap);
-                }
-                p->bl_sum += btlink_tx_backlog(p->link);
-                p->bl_n++;
-            }
-            if (used == 0) break;
+        if (!hb_aptx_adaptive_feed_s16(p->aadenc, &p->aadcapture, pcm, frames, p->buf,
+                                       sizeof p->buf, packer_aptx_adaptive_packet, p)) {
+            log_line("media: aptX Adaptive encode error");
+            return 0;
         }
         return 1;
     }
@@ -3044,7 +3044,7 @@ stream_setup:
         log_line("stream: FastStream encoder open, SBC joint bitpool 29, "
                  "72-byte frames, %d kbps, media MTU %u",
                  faststream_enc_kbps(fenc), mtu);
-    } else if (av.codec.codec == HB_CODEC_APTX_ADAPTIVE) {
+    } else if (hb_aptx_adaptive_is_codec(av.codec.codec)) {
         aadenc = hb_aptx_adaptive_new(av.codec.aptx_adaptive.profile,
                                       av.codec.aptx_adaptive.level, 48000, mtu);
         if (!aadenc || hb_aptx_adaptive_info_get(aadenc, &aadinfo) != 0) {

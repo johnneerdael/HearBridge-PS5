@@ -222,7 +222,7 @@ int avdtp_build_media(avdtp_session *s, const unsigned char *sbc_frames, int len
         memcpy(pkt, sbc_frames, (size_t)len);
         return len;
     }
-    if (codec == HB_CODEC_APTX_ADAPTIVE) {
+    if (hb_aptx_adaptive_is_codec(codec)) {
         uint32_t ts = (uint32_t)(samples_in_packet > 0 ? samples_in_packet : 0);
         uint32_t ssrc = s->codec.aptx_adaptive.profile ==
                                 HB_APTX_ADAPTIVE_PROFILE_LL

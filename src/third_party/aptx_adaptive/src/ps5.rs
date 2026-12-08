@@ -1,7 +1,7 @@
 //! C ABI for the PS5 payload.
 //!
 //! The A2DP glue in `src/a2dp/aptx_adaptive.c` creates one encoder per
-//! stream, feeds interleaved s32 stereo and gets one byte-swapped aptX
+//! stream, feeds interleaved s16 stereo and gets one byte-swapped aptX
 //! Adaptive packet back. The RTP header and the A2DP capability bytes stay
 //! in C; this module only wraps the codec core.
 #![allow(unsafe_code)]
@@ -12,7 +12,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::panic::PanicInfo;
 use core::slice;
 
-use crate::{Config, DecoderLevel, Encoder, Profile, Stream, packet_budget};
+use crate::{Config, DecoderLevel, Encoder, Profile, Stream};
 
 extern "C" {
     fn malloc(size: usize) -> *mut u8;
@@ -95,7 +95,12 @@ pub extern "C" fn hb_aptx_adaptive_new(
     let Some(cfg) = config(profile, level, rate) else {
         return core::ptr::null_mut();
     };
-    let budget = packet_budget(mtu as usize);
+    // Unlike the reference link abstraction (8 bytes), HearBridge's peer
+    // MTU includes the full 12-byte RTP header. Never clamp a tiny MTU up.
+    let Some(budget) = (mtu as usize).checked_sub(12) else {
+        return core::ptr::null_mut();
+    };
+    let budget = budget.min(crate::MAX_PACKET);
     let stream = match Stream::new(cfg, budget) {
         Ok(stream) => stream,
         Err(_) => return core::ptr::null_mut(),
@@ -143,7 +148,7 @@ pub unsafe extern "C" fn hb_aptx_adaptive_info_get(
     0
 }
 
-/// Feed interleaved s32 stereo. `frames` is per channel. Returns packet
+/// Feed interleaved signed 24-bit PCM in i32 stereo. `frames` is per channel. Returns packet
 /// bytes written to `out`, 0 if more input is needed, or -1 on error.
 #[no_mangle]
 pub unsafe extern "C" fn hb_aptx_adaptive_encode(
@@ -169,7 +174,8 @@ pub unsafe extern "C" fn hb_aptx_adaptive_encode(
 
 /// Feed interleaved s16 stereo. `frames` is per channel. This is the path the
 /// HearBridge packer uses; `hb_aptx_adaptive_encode` keeps the s32 form for
-/// host tests. `consumed` receives the input frames accepted.
+/// host tests. `consumed` receives the input frames accepted (zero on error).
+/// Push zero frames to drain complete buffered packets; this does not pad.
 #[no_mangle]
 pub unsafe extern "C" fn hb_aptx_adaptive_encode_s16(
     handle: *mut Handle,
@@ -179,25 +185,34 @@ pub unsafe extern "C" fn hb_aptx_adaptive_encode_s16(
     out_cap: u32,
     consumed: *mut u32,
 ) -> i32 {
+    if !consumed.is_null() {
+        unsafe { *consumed = 0 };
+    }
     if handle.is_null() || pcm.is_null() || out.is_null() {
         return -1;
     }
     let h = unsafe { &mut *handle };
+    // Stream::push checks this before accepting any PCM. Do the same before
+    // converting input so a failed call is safe to retry.
+    if (out_cap as usize) < h.stream.row().packet_bytes {
+        return -1;
+    }
     let n = frames as usize * 2;
     if h.scratch.len() < n {
         h.scratch.resize(n, 0);
     }
     let input = unsafe { slice::from_raw_parts(pcm, n) };
     for (dst, &src) in h.scratch[..n].iter_mut().zip(input) {
-        *dst = i32::from(src);
+        *dst = i32::from(src) * 256;
     }
     let out = unsafe { slice::from_raw_parts_mut(out, out_cap as usize) };
-    if !consumed.is_null() {
-        unsafe { *consumed = frames };
-    }
     match h.stream.push(&h.scratch[..n], out) {
-        Ok(Some(written)) => written as i32,
-        Ok(None) => 0,
+        Ok(packet) => {
+            if !consumed.is_null() {
+                unsafe { *consumed = frames };
+            }
+            packet.unwrap_or(0) as i32
+        }
         Err(_) => -1,
     }
 }

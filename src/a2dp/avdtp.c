@@ -99,7 +99,7 @@ static void avdtp_answer_remote(avdtp_session *s, unsigned scid,
         } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
             memcpy(r + n, s->faststream_cfg, HB_FASTSTREAM_IE_LEN);
             n += HB_FASTSTREAM_IE_LEN;
-        } else if (s->codec.codec == HB_CODEC_APTX_ADAPTIVE) {
+        } else if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
             memcpy(r + n, s->aptx_adaptive_cfg, HB_APTX_ADAPTIVE_IE_LEN);
             n += HB_APTX_ADAPTIVE_IE_LEN;
         } else if (s->codec.codec == HB_CODEC_LDAC) {
@@ -486,7 +486,7 @@ static int pick_codec_config(avdtp_session *s, int want)
                             (want == HB_CODEC_LDAC || want == HB_CODEC_LHDC ||
                              want == HB_CODEC_LC3PLUS ||
                              want == HB_CODEC_FASTSTREAM ||
-                             want == HB_CODEC_APTX_ADAPTIVE ||
+                             hb_aptx_adaptive_is_codec(want) ||
                              hb_aptx_is_codec(want))
                                 ? HB_CODEC_SBC : want,
                             s->no_xq, &s->codec, &sbc_why, s->held_codec,
@@ -729,7 +729,7 @@ static int build_codec_element(const avdtp_session *s, unsigned char *p)
         memcpy(p, s->faststream_cfg, HB_FASTSTREAM_IE_LEN);
         return HB_FASTSTREAM_IE_LEN;
     }
-    if (s->codec.codec == HB_CODEC_APTX_ADAPTIVE) {
+    if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
         memcpy(p, s->aptx_adaptive_cfg, HB_APTX_ADAPTIVE_IE_LEN);
         return HB_APTX_ADAPTIVE_IE_LEN;
     }
@@ -1145,7 +1145,7 @@ set_config:
                      s->faststream_cfg[6], s->faststream_cfg[7],
                      s->faststream_cfg[8], s->faststream_cfg[9],
                      s->faststream_cfg[10], s->faststream_cfg[11]);
-        } else if (s->codec.codec == HB_CODEC_APTX_ADAPTIVE) {
+        } else if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
             log_line("avdtp: aptX Adaptive config %d Hz, %s (IE %02x %02x "
                      "%02x %02x %02x %02x %02x %02x ...)",
                      s->codec.aptx_adaptive.sample_rate,
@@ -1307,7 +1307,7 @@ start_step:
     } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
         log_line("avdtp: streaming FastStream %d Hz stereo, 3 frames/packet",
                  s->sink.sample_rate ? s->sink.sample_rate : 48000);
-    } else if (s->codec.codec == HB_CODEC_APTX_ADAPTIVE) {
+    } else if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
         log_line("avdtp: streaming aptX Adaptive %d Hz stereo, %s",
                  s->sink.sample_rate ? s->sink.sample_rate : 48000,
                  s->codec.aptx_adaptive.level == HB_APTX_ADAPTIVE_LEVEL_R2

@@ -1,6 +1,7 @@
 /* aptX Adaptive A2DP capability bytes and RTP packet framing. See
  * aptx_adaptive.h and docs/PROTOCOL-EXPANSION.md. */
 #include "aptx_adaptive.h"
+#include "hsprefs.h"
 
 #include <string.h>
 
@@ -27,7 +28,7 @@ int hb_aptx_adaptive_parse_caps(const uint8_t *caps, int len,
         unsigned char cat = caps[i];
         unsigned char clen = caps[i + 1];
         if (i + 2 + clen > len) break;
-        if (cat == 0x07 && clen >= 19) {
+        if (cat == 0x07 && clen >= 2 + HB_APTX_ADAPTIVE_PAYLOAD_LEN) {
             unsigned media = (unsigned)((caps[i + 2] >> 4) & 0x0F);
             unsigned codec_type = caps[i + 3];
             if (media == 0 && codec_type == 0xFF &&
@@ -127,4 +128,10 @@ int hb_aptx_adaptive_build_ie(uint8_t out[HB_APTX_ADAPTIVE_IE_LEN],
     if (!out || !cfg) return 0;
     memcpy(out, cfg->cfg, HB_APTX_ADAPTIVE_IE_LEN);
     return HB_APTX_ADAPTIVE_IE_LEN;
+}
+
+int hb_aptx_adaptive_is_codec(int codec)
+{
+    return codec == HB_CODEC_APTX_ADAPTIVE ||
+           codec == HB_CODEC_APTX_ADAPTIVE_LL;
 }

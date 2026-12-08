@@ -12,7 +12,7 @@ and FastStream sources in this branch.
 |---|---|---|---|---|
 | `../liblc3` | LC3 / LC3plus (C) | Apache-2.0 | Builds for PS5 as-is; no new imports | **LC3plus A2DP added** here. Plain LC3 is still LE Audio only. |
 | `../bluez-alsa` | BlueALSA daemon + A2DP codecs (C) | MIT | Linux/ALSA, not linkable | **Reference** for LC3plus, Opus, FastStream and AAC. LC3plus and FastStream are now implemented; Opus/AAC remain candidates. |
-| `../aptx-adaptive-linux` | aptX Adaptive (pure Rust) | MIT (clean-room; patent caveat) | **Ported here as a no_std PS5 staticlib** | aptX Adaptive HQ/LL now works; aptX LL was already supported. |
+| `../aptx-adaptive-linux` | aptX Adaptive (pure Rust) | MIT (clean-room; patent caveat) | **Ported here as a no_std PS5 staticlib** | HQ/LL have host/reference validation; hardware validation pending. aptX LL was already supported. |
 | `../BlueCaster` | 13 codecs + LE Audio stack | Apache-2.0/MIT own code; BTstack non-commercial | Windows/Rust, not directly linkable | **Reference** for aptX Adaptive framing, LC3/LE Audio, Opus/SSC/FastStream. Do not copy BTstack. |
 
 The cheapest classic-A2DP additions are now **LC3plus** and **FastStream**
@@ -105,15 +105,15 @@ What it provides:
 Build/test evidence:
 
 ```text
-$ rustc 1.89.0; cargo 1.89.0
-$ cargo test -p aptx-adaptive --ignore-rust-version
+$ cargo +1.98 test --release -p aptx-adaptive --ignore-rust-version
 test result: ok. 93 passed; 0 failed
 test result: ok. 2 passed; 0 failed
 test result: ok. 3 passed; 0 failed
 ```
 
-The crate declares `rust-version = 1.100`; 1.89 compiles it with
-`--ignore-rust-version`. The failure seen without `SDKROOT` was the local
+The reference declares `rust-version = 1.100`; this checkout was tested with
+the installed 1.98 compiler using `--ignore-rust-version`. The no-std port
+builds with the installed 1.89 compiler. The failure seen without `SDKROOT` was the local
 macOS 27 SDK/linker issue, not the codec. Setting
 `SDKROOT=MacOSX15.4.sdk` makes the tests pass.
 
@@ -126,11 +126,17 @@ PS5 port:
   the ELF adds no new dynamic import.
 - A C ABI wrapper exposes create/info/encode-s16/set-bitrate/level/free. The
   C glue in `src/a2dp/aptx_adaptive.c` builds the 40-byte vendor capability
-  element and the RTP framing.
+  payload (44-byte service element); `avdtp_media.c` builds the RTP framing.
+  The capture adapter in `aptx_adaptive_enc.c` preserves 48-frame boundaries
+  across 1024-frame capture calls and drains complete packets.
 - Upstream tests pass unchanged in spirit: `cargo test --release` runs
   **93 passed, 0 failed**, including the parity vectors. The C ABI test
-  verifies the R1 row (364 kbps, 14 ms, 656 bytes), LL (265 kbps, 10 ms,
-  348 bytes), and the RTP timestamp/SSRC.
+  verifies the R1 HQ row (364 kbps, 14 ms, 656 bytes), R1 LL (265 kbps,
+  10 ms, 348 bytes), and the RTP timestamp/SSRC. R2 defaults are HQ
+  270 kbps / 19 ms / 656 bytes and LL 270 kbps / 10 ms / 348 bytes.
+  `make test-aptx-adaptive-reference` additionally compares the C ABI and
+  production capture adapter byte-for-byte against the local reference,
+  including timing metadata, quality changes and MTU boundaries.
 - `aptx-native` still gives a C ABI, but the implementation remains Rust;
   it is not a C library.
 - The current work is on `feat/aptx-adaptive-ps5`; the 1.7.0 release

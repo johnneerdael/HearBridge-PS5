@@ -94,10 +94,37 @@ test-aptx-adaptive:
 		-Isrc/third_party/lhdcv5/src \
 		tests/test_aptx_adaptive.c tests/stub_log.c src/a2dp/avdtp_media.c \
 		src/a2dp/ldac.c src/a2dp/aptx.c src/a2dp/lhdc.c src/hsprefs.c \
+		src/a2dp/aptx_adaptive_enc.c \
 		$(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) \
 		src/third_party/aptx_adaptive/target/release/libaptx_adaptive_ps5.a \
 		-lm -o $(BUILD)/host/test_aptx_adaptive
 	$(BUILD)/host/test_aptx_adaptive
+	$(MAKE) --no-print-directory test-aptx-adaptive-integration
+
+ifeq ($(shell uname -s),Darwin)
+APTX_ADAPTIVE_GC := -Wl,-dead_strip
+else
+APTX_ADAPTIVE_GC := -Wl,--gc-sections
+endif
+
+.PHONY: test-aptx-adaptive-integration test-aptx-adaptive-reference
+test-aptx-adaptive-integration:
+	@mkdir -p $(BUILD)/host
+	cc -std=c11 -Wall -Wextra -O2 -D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+		-ffunction-sections -fdata-sections \
+		-Isrc -Isrc/a2dp -Isrc/bt -Isrc/third_party/lhdcv5/include \
+		-Isrc/third_party/liblc3/include \
+		tests/aptx_adaptive_integration_probe.c tests/stub_log.c \
+		src/a2dp/avdtp_media.c src/a2dp/aptx_adaptive.c src/a2dp/aptx.c \
+		src/a2dp/ldac.c src/a2dp/lhdc.c src/a2dp/lc3plus.c src/a2dp/faststream.c \
+		src/hsprefs.c $(APTX_ADAPTIVE_GC) -lm \
+		-o $(BUILD)/host/test_aptx_adaptive_integration
+	$(BUILD)/host/test_aptx_adaptive_integration
+
+# Explicit local reference checkout; parity vectors are not vendored.
+APTX_ADAPTIVE_REFERENCE ?= ../aptx-adaptive-linux
+test-aptx-adaptive-reference:
+	python3 tests/validate_aptx_adaptive.py "$(APTX_ADAPTIVE_REFERENCE)" $(APTX_ADAPTIVE_VALIDATION_ARGS)
 
 # Media path: console SBC config + RTP builder -> media_dump.bin -> checker.
 test-dump:

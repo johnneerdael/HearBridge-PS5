@@ -25,7 +25,7 @@
 #define HB_XQ_LOW_BP  30   /* auto drops XQ when it cannot get above this */
 #define HB_HQ_MAX_BP  64
 typedef struct {
-    uint8_t cfg[16];        /* LHDC codec IE to configure (14 bytes) */
+    uint8_t cfg[HB_APTX_ADAPTIVE_IE_LEN]; /* largest full codec IE */
     int cfg_len;
     uint8_t ldac_cfg[2];    /* LDAC frequency + channel bits */
     uint8_t aptx_cfg[11];   /* aptX family vendor config (1/5/11 bytes) */

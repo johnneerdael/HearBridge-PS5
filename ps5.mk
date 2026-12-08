@@ -47,12 +47,19 @@ SRCS := \
 	src/a2dp/headset_ini.c src/a2dp/sbc_enc.c src/a2dp/rate.c \
 	src/a2dp/ldac.c src/a2dp/ldac_enc.c \
 	src/a2dp/aptx.c src/a2dp/aptx_enc.c src/third_party/libfreeaptx/freeaptx.c \
-	src/a2dp/aptx_adaptive.c \
+	src/a2dp/aptx_adaptive.c src/a2dp/aptx_adaptive_enc.c \
 	src/a2dp/lhdc.c $(LHDC_SRCS) src/a2dp/lc3plus.c src/a2dp/faststream.c $(LC3PLUS_SRCS) \
 	src/third_party/libldac/src/ldaclib.c src/third_party/libldac/src/ldacBT.c src/a2dp/linktune.c src/a2dp/eq.c src/tile.c src/tile_sys.c src/utf8.c src/linkq.c src/gameprof.c src/game_sys.c src/backup.c src/alerts.c src/rest_sys.c src/dynmod.c src/a2dp/night.c src/a2dp/devclass.c src/a2dp/paired.c src/takeover.c \
 	src/main.c
 
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
+
+# These TUs share codec/session layouts; a header-only change must not leave
+# cached objects using the previous ABI.
+$(BUILD)/main.o $(BUILD)/a2dp/avdtp.o $(BUILD)/a2dp/avdtp_media.o: \
+		src/a2dp/avdtp.h src/a2dp/aptx_adaptive.h
+$(BUILD)/a2dp/aptx_adaptive.o $(BUILD)/a2dp/aptx_adaptive_enc.o: \
+		src/a2dp/aptx_adaptive.h src/hsprefs.h
 
 $(APTX_ADAPTIVE_LIB): $(APTX_ADAPTIVE_SRCS) \
 		$(APTX_ADAPTIVE_RUST)/Cargo.toml $(APTX_ADAPTIVE_RUST)/bundled_tables.rs

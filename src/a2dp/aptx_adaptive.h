@@ -22,6 +22,7 @@
 /* 2 bytes media/codec type + 40-byte vendor payload. */
 #define HB_APTX_ADAPTIVE_IE_LEN 44
 #define HB_APTX_ADAPTIVE_PAYLOAD_LEN 40
+#define HB_APTX_ADAPTIVE_RTP_HEADER 12
 
 /* Vendor payload offsets. */
 #define HB_APTX_ADAPTIVE_VENDOR 0
@@ -68,6 +69,7 @@ int hb_aptx_adaptive_pick(const hb_aptx_adaptive_caps *caps,
                           aptx_adaptive_config *out, const char **why);
 int hb_aptx_adaptive_build_ie(uint8_t out[HB_APTX_ADAPTIVE_IE_LEN],
                               const aptx_adaptive_config *cfg);
+int hb_aptx_adaptive_is_codec(int codec);
 
 /* C ABI implemented by the no_std Rust staticlib. */
 typedef struct {
@@ -90,5 +92,23 @@ int hb_aptx_adaptive_encode_s16(void *handle, const int16_t *pcm,
                                 uint32_t out_cap, uint32_t *consumed);
 void hb_aptx_adaptive_set_bitrate(void *handle, uint32_t bps);
 int hb_aptx_adaptive_request_level(void *handle, uint32_t level);
+
+/* Feed one capture block and drain every complete packet before returning.
+ * info describes the emitted packet, before any pending quality change.
+ * emit must not re-enter or destroy the encoder. Returns 1 on success, 0 on
+ * invalid arguments or an encode error. Transport failures belong to emit. */
+typedef void (*hb_aptx_adaptive_emit)(void *ctx, const uint8_t *packet,
+                                     int bytes,
+                                     const hb_aptx_adaptive_info *info);
+/* Zero-initialize once for each new encoder. One ms at 48 kHz divides all
+ * supported HQ/LL periods; capture boundaries must not alter packet timing. */
+typedef struct {
+    int16_t pcm[48 * 2];
+    unsigned frames;
+} hb_aptx_adaptive_capture;
+int hb_aptx_adaptive_feed_s16(void *handle, hb_aptx_adaptive_capture *capture,
+                              const int16_t *pcm, int frames,
+                              uint8_t *out, uint32_t out_cap,
+                              hb_aptx_adaptive_emit emit, void *ctx);
 
 #endif

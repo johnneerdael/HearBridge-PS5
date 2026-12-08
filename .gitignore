@@ -15,3 +15,6 @@
 !assets/firmware/
 !assets/firmware/**
 !assets/firmware/*.bin
+
+# Rust build output for the aptX Adaptive encoder
+src/third_party/aptx_adaptive/target/

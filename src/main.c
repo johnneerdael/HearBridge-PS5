@@ -2275,6 +2275,9 @@ typedef struct {
     lhdc_enc *henc;      /* LHDC encoder (enc/lenc/aenc are NULL then) */
     lc3plus_enc *cenc;   /* LC3plus encoder (the others are NULL then) */
     faststream_enc *fenc; /* FastStream SBC wrapper (the others are NULL then) */
+    void *aadenc;        /* aptX Adaptive Rust encoder (the others are NULL then) */
+    hb_aptx_adaptive_info aadinfo;
+    hb_aptx_adaptive_capture aadcapture;
     int lq, lq_min, lq_max; /* LHDC quality index ladder */
     long l_last_drops;
     int l_stable_s;         /* calm seconds since the last change */
@@ -2313,6 +2316,15 @@ static int packer_fit(const packer *p)
 
 static void packer_size(packer *p)
 {
+    if (p->aadenc) {
+        p->samples_per = (int)p->aadinfo.samples_per_channel;
+        p->fsz = (int)p->aadinfo.packet_bytes;
+        p->per_pkt = 1;
+        p->pkt_ms = (int)p->aadinfo.period_ms;
+        if (p->pkt_ms < 1) p->pkt_ms = 1;
+        if (p->link) btlink_set_media_pace(p->link, p->pkt_ms);
+        return;
+    }
     if (p->fenc) {
         p->samples_per = faststream_enc_block(p->fenc);
         p->fsz = faststream_enc_frame_bytes(p->fenc);
@@ -2394,7 +2406,7 @@ static void packer_size(packer *p)
 static void packer_flush(packer *p)
 {
     int bp;
-    if (p->lenc || p->aenc || p->henc || p->cenc || p->fenc)
+    if (p->lenc || p->aenc || p->henc || p->cenc || p->fenc || p->aadenc)
         return;                       /* complete packets are sent in packer_feed */
     if (p->nframes <= 0) return;
     if (avdtp_send_media(p->av, p->buf, p->nbytes, p->samples_per * p->nframes,
@@ -2445,8 +2457,8 @@ static void tune_link(packer *p, long now)
     }
     dt = now - l_t;
     if (dt < 900) return;
-    if (p->lenc || p->aenc || p->henc || p->cenc || p->fenc) {
-        /* LDAC/aptX/LHDC/LC3plus/FastStream packet size is the encoder's;
+    if (p->lenc || p->aenc || p->henc || p->cenc || p->fenc || p->aadenc) {
+        /* LDAC/aptX/LHDC/LC3plus/FastStream/aptX Adaptive packet size is the encoder's;
          * only the queue depth is tuned here. LDAC's step controller runs
          * per packet. */
         pkt_ms = p->pkt_ms > 0 ? p->pkt_ms : 5;
@@ -2507,10 +2519,48 @@ static void tune_link(packer *p, long now)
     l_sent = sent; l_cred = cred; l_drop = drops; l_t = now;
 }
 
+static void packer_aptx_adaptive_packet(void *ctx, const uint8_t *packet,
+                                       int bytes, const hb_aptx_adaptive_info *info)
+{
+    packer *p = ctx;
+
+    p->aadinfo = *info;
+    p->samples_per = (int)info->samples_per_channel;
+    if (avdtp_send_media(p->av, packet, bytes, p->samples_per, 1)) {
+        p->pkts++;
+        p->frames++;
+        p->last_ok_ms = now_ms();
+        p->fails = 0;
+        p->wd_rebinds = 0;
+    } else {
+        p->fails++;
+    }
+    p->per_pkt = 1;
+    p->pkt_ms = (int)info->period_ms;
+    if (p->pkt_ms < 1) p->pkt_ms = 1;
+    btlink_set_media_pace(p->link, p->pkt_ms);
+    {
+        int cap = hb_media_queue_cap(p->pkt_ms, p->queue_ms);
+        if (cap != btlink_media_cap(p->link))
+            btlink_set_media_cap(p->link, cap);
+    }
+    p->bl_sum += btlink_tx_backlog(p->link);
+    p->bl_n++;
+}
+
 /* Encode pcm[frames] and send full packets. Returns 0 on encode error. */
 static int packer_feed(packer *p, const int16_t *pcm, int frames)
 {
     int off = 0;
+
+    if (p->aadenc) {
+        if (!hb_aptx_adaptive_feed_s16(p->aadenc, &p->aadcapture, pcm, frames, p->buf,
+                                       sizeof p->buf, packer_aptx_adaptive_packet, p)) {
+            log_line("media: aptX Adaptive encode error");
+            return 0;
+        }
+        return 1;
+    }
 
     if (p->fenc) {
         while (off < frames) {
@@ -2765,6 +2815,8 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     lhdc_enc *henc = NULL;
     lc3plus_enc *cenc = NULL;
     faststream_enc *fenc = NULL;
+    void *aadenc = NULL;
+    hb_aptx_adaptive_info aadinfo;
     avcap2_session *cap = NULL;
     sbc_config scfg;
     packer pk;
@@ -2992,6 +3044,19 @@ stream_setup:
         log_line("stream: FastStream encoder open, SBC joint bitpool 29, "
                  "72-byte frames, %d kbps, media MTU %u",
                  faststream_enc_kbps(fenc), mtu);
+    } else if (hb_aptx_adaptive_is_codec(av.codec.codec)) {
+        aadenc = hb_aptx_adaptive_new(av.codec.aptx_adaptive.profile,
+                                      av.codec.aptx_adaptive.level, 48000, mtu);
+        if (!aadenc || hb_aptx_adaptive_info_get(aadenc, &aadinfo) != 0) {
+            log_line("stream: aptX Adaptive encoder open failed (media MTU %u)", mtu);
+            write_status("error unsupported-format %s", ini->name[0] ? ini->name : "-");
+            goto done;
+        }
+        log_line("stream: aptX Adaptive encoder open, %s, %u kbps, %u ms, "
+                 "%u-byte packets, media MTU %u",
+                 aadinfo.level == HB_APTX_ADAPTIVE_LEVEL_R2 ? "R2" : "R1",
+                 aadinfo.bitrate / 1000, aadinfo.period_ms,
+                 aadinfo.packet_bytes, mtu);
     } else if (av.codec.codec == HB_CODEC_LDAC) {
         /* Mirror the vendor ABR: start at the preset's floor and climb. */
         int step = hb_ldac_abr_floor_step(g_prefs.ldac_q);
@@ -3049,10 +3114,13 @@ stream_setup:
     pk.henc = henc;
     pk.cenc = cenc;
     pk.fenc = fenc;
+    pk.aadenc = aadenc;
+    if (aadenc) pk.aadinfo = aadinfo;
     pk.aptx_codec = aenc ? av.codec.codec : 0;
     pk.link = link;
     pk.last_ok_ms = now_ms();
-    pk.samples_per = fenc ? faststream_enc_block(fenc)
+    pk.samples_per = aadenc ? (int)aadinfo.samples_per_channel
+                     : fenc ? faststream_enc_block(fenc)
                      : cenc ? lc3plus_enc_block(cenc)
                      : henc ? lhdc_enc_block(henc)
                      : lenc ? 128 : aenc ? 4 : sbc_encoder_frame_samples(enc);
@@ -3101,7 +3169,7 @@ stream_setup:
     packer_size(&pk);
     {
         /* Media queue from the first packet (tune_link() keeps it in step). */
-        int pkt_ms = (pk.lenc || pk.aenc || pk.henc || pk.cenc || pk.fenc) ? pk.pkt_ms
+        int pkt_ms = (pk.lenc || pk.aenc || pk.henc || pk.cenc || pk.fenc || pk.aadenc) ? pk.pkt_ms
                              : pk.per_pkt * pk.samples_per * 1000 / pk.rate_hz;
         if (pkt_ms < 1) pkt_ms = 1;
         btlink_set_media_cap(link, hb_media_queue_cap(pkt_ms, pk.queue_ms));
@@ -3121,6 +3189,12 @@ stream_setup:
         log_line("stream: media MTU %u, FastStream %d kbps, %d frames/packet "
                  "(%d ms)", mtu, faststream_enc_kbps(fenc), pk.per_pkt,
                  pk.pkt_ms);
+    } else if (aadenc) {
+        log_line("stream: media MTU %u, aptX Adaptive %s %u kbps, %u ms, "
+                 "%u-byte packet", mtu,
+                 aadinfo.level == HB_APTX_ADAPTIVE_LEVEL_R2 ? "R2" : "R1",
+                 aadinfo.bitrate / 1000, aadinfo.period_ms,
+                 aadinfo.packet_bytes);
     } else if (lenc) {
         log_line("stream: media MTU %u, LDAC %d kbps, step %d, %d frames/packet",
                  mtu, hb_ldac_kbps_now(lenc), hb_ldac_current_step(lenc), pk.per_pkt);
@@ -3176,8 +3250,9 @@ stream_setup:
     muted = g_ctl.muted;
     tone = g_ctl.tone || tone_file;
     g_ctl.sample_rate = scfg.sample_rate;
-    g_ctl.bitpool = (lenc || aenc || henc || cenc || fenc) ? 0 : av.bitpool;
-    g_ctl.kbps = fenc ? faststream_enc_kbps(fenc)
+    g_ctl.bitpool = (lenc || aenc || henc || cenc || fenc || aadenc) ? 0 : av.bitpool;
+    g_ctl.kbps = aadenc ? (int)(aadinfo.bitrate / 1000)
+                 : fenc ? faststream_enc_kbps(fenc)
                  : cenc ? lc3plus_enc_kbps(cenc)
                  : henc ? lhdc_enc_kbps(henc)
                  : lenc ? hb_ldac_kbps_now(lenc)
@@ -3457,6 +3532,8 @@ stream_setup:
                     resolved = HB_CODEC_LHDC;
                 else if (av.codec.avail & (1 << HB_CODEC_LDAC))
                     resolved = HB_CODEC_LDAC;
+                else if (av.codec.avail & (1 << HB_CODEC_APTX_ADAPTIVE))
+                    resolved = HB_CODEC_APTX_ADAPTIVE;
                 else if (av.codec.avail & (1 << HB_CODEC_APTX_HD))
                     resolved = HB_CODEC_APTX_HD;
                 else if (av.codec.avail & (1 << HB_CODEC_APTX))
@@ -3490,6 +3567,8 @@ stream_setup:
                     cenc = NULL;
                     faststream_enc_close(fenc);
                     fenc = NULL;
+                    hb_aptx_adaptive_free(aadenc);
+                    aadenc = NULL;
                     switched = 1;
                     goto stream_setup;
                 }
@@ -3645,7 +3724,7 @@ stream_setup:
                      pk.pkts, pk.frames,
                      reads_ok, reads_empty, (double)peak_seen, out_peak / 1000.0,
                      gain_milli / 1000.0, hs_vol, btlink_tx_backlog(link),
-                     (pk.lenc || pk.aenc || pk.henc || pk.cenc || pk.fenc) ? 0 : sbc_encoder_bitpool(enc),
+                     (pk.lenc || pk.aenc || pk.henc || pk.cenc || pk.fenc || pk.aadenc) ? 0 : sbc_encoder_bitpool(enc),
                      pk.per_pkt, pk.mtu, pk.fsz, btlink_tx_dropped(link));
             CTL_LOCK(&g_ctl);
             g_ctl.pkts = pk.pkts;
@@ -3654,16 +3733,17 @@ stream_setup:
             g_ctl.peak_milli = (int)(peak_seen * 1000.f);
             g_ctl.out_peak_milli = out_peak;
             g_ctl.backlog = btlink_tx_backlog(link);
-            g_ctl.bitpool = (pk.lenc || pk.aenc || pk.henc || pk.cenc || pk.fenc) ? 0 : sbc_encoder_bitpool(enc);
-            g_ctl.kbps = pk.fenc ? faststream_enc_kbps(pk.fenc)
+            g_ctl.bitpool = (pk.lenc || pk.aenc || pk.henc || pk.cenc || pk.fenc || pk.aadenc) ? 0 : sbc_encoder_bitpool(enc);
+            g_ctl.kbps = pk.aadenc ? (int)(pk.aadinfo.bitrate / 1000)
+                         : pk.fenc ? faststream_enc_kbps(pk.fenc)
                          : pk.cenc ? lc3plus_enc_kbps(pk.cenc)
                          : pk.henc ? lhdc_enc_kbps(pk.henc)
                          : pk.lenc ? hb_ldac_kbps_now(lenc)
                          : pk.aenc ? hb_aptx_kbps(pk.aptx_codec, pk.rate_hz) : 0;
             g_ctl.per_packet = pk.per_pkt;
             g_ctl.dropped = btlink_tx_dropped(link);
-            g_ctl.bitpool_lo = (pk.henc || pk.cenc || pk.fenc) ? 0 : pk.rate.lo;
-            g_ctl.bitpool_hi = (pk.henc || pk.cenc || pk.fenc) ? 0 : pk.rate.hi;
+            g_ctl.bitpool_lo = (pk.henc || pk.cenc || pk.fenc || pk.aadenc) ? 0 : pk.rate.lo;
+            g_ctl.bitpool_hi = (pk.henc || pk.cenc || pk.fenc || pk.aadenc) ? 0 : pk.rate.hi;
             g_ctl.uptime_s = (now - t_start) / 1000;
             g_ctl.lat_total = lat.total_ms;
             g_ctl.lat_capture = lat.capture_ms;
@@ -3961,6 +4041,7 @@ done:
     lhdc_enc_close(henc);
     lc3plus_enc_close(cenc);
     faststream_enc_close(fenc);
+    hb_aptx_adaptive_free(aadenc);
     if (av.link) avdtp_teardown(&av);
     if (link) {
         btlink_disconnect(link);

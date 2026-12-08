@@ -7,7 +7,7 @@
 
 static const char *const g_codec_keys[HB_CODEC_N] = {
     "auto", "sbc", "hq", "xq", "ldac", "aptx", "aptxhd", "aptxll", "lhdc",
-    "lc3plus", "faststream"
+    "lc3plus", "faststream", "aptxad", "aptxadll"
 };
 
 const char *hb_codec_key(int codec)

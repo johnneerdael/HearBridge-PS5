@@ -34,7 +34,13 @@ HearBridge PS5 is a payload (ELF) that plays your PS5's game and system audio on
   (48 kHz stereo, 10/5/2.5 ms frames, 320 kbps).
 - **FastStream** on headsets that advertise the CSR music direction
   (fixed SBC joint stereo, bitpool 29, 72-byte padded frames, 216 kbps).
+- **aptX Adaptive HQ / LL** on headsets that advertise Qualcomm's adaptive
+  codec (`0x00D7/0x00AD`), using the MIT encoder ported to no_std Rust for
+  the PS5. 48 kHz stereo, R1/R2 tables, 656-byte HQ or 348-byte LL packets.
   SBC and SBC HQ/XQ work as before.
+
+> aptX Adaptive HQ/LL is on the `feat/aptx-adaptive-ps5` branch. The
+> published 1.7.0 release contains LC3plus and FastStream, not aptX Adaptive.
 - **Adapter picker** in Settings with instant switching; one pairing shared across adapters.
 - Headset connect and disconnect auto mode.
 - Interface layout updates for TV use.
@@ -106,8 +112,9 @@ placed under `/data/hearbridge/firmware/`. Only RTL8761BU has been tested on har
 ## Codecs
 
 SBC always works. Auto uses the best codec the headset offers, in this
-order: **LHDC v5 / LDAC / aptX HD**, then **aptX / aptX LL**, then
-**LC3plus**, then **SBC**. FastStream is manual-only and never Auto's pick.
+order: **LHDC v5 / LDAC / aptX Adaptive HQ / aptX HD**, then
+**aptX / aptX LL**, then **LC3plus**, then **SBC**. FastStream and
+aptX Adaptive LL are manual-only.
 Every codec can also be picked by hand in **Settings -> Connection -> Codec**,
 per headset. Headsets that offer no vendor codec stay on SBC.
 
@@ -131,6 +138,15 @@ FastStream is SBC with fixed parameters: 48 kHz joint stereo, 16 blocks,
 8 subbands, bitpool 29, each 71-byte frame padded to 72 bytes, three frames
 per raw media packet and no RTP header. It reuses the HearBridge SBC encoder
 and is never selected by Auto. See `docs/PROTOCOL-EXPANSION.md`.
+
+aptX Adaptive uses the MIT `aptx-adaptive` encoder from
+[AKS-LOGIC/aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux),
+ported to `no_std` + `alloc` and built as an `x86_64-unknown-none`
+staticlib in `src/third_party/aptx_adaptive`. It exposes R1/R2 HQ and LL at
+48 kHz; the C A2DP glue builds the 40-byte vendor capability element and the
+RTP framing (timestamp = samples per channel, SSRC 0xA3 HQ / 0xA1 LL).
+The Arch `aptx-adaptive-linux-git` package is the upstream Rust PipeWire
+plugin, not a prebuilt C library.
 
 SBC HQ and SBC-XQ remain SBC-only choices. The codec picker greys out
 anything the connected headset does not advertise.
@@ -173,6 +189,11 @@ aptX 4-byte block path. See `src/third_party/libfreeaptx/COPYING`.
 LC3plus encoding uses [Google liblc3](https://github.com/google/liblc3)
 (Apache-2.0). See `src/third_party/liblc3/LICENSE`. The LC3plus name and any
 ETSI patent/licensing terms are separate from the Apache-2.0 code.
+
+aptX Adaptive encoding uses the MIT `aptx-adaptive` crate from
+AKS-LOGIC/aptx-adaptive-linux. aptX is a Qualcomm trademark and may be
+patent-encumbered in some jurisdictions; that caveat is separate from the
+MIT source license.
 
 ## License
 

@@ -76,6 +76,7 @@ jobs:
           touch "$APT_ARCHIVES/.keep"
           sudo apt-get -o Dir::Cache::archives="$APT_ARCHIVES/" update
           sudo apt-get -o Dir::Cache::archives="$APT_ARCHIVES/" install -y --no-install-recommends clang-18 lld-18 llvm-18 unzip
+          rustup target add x86_64-unknown-none
       - name: Download ps5-payload-sdk
         run: |
           curl -fsSL -o "$RUNNER_TEMP/ps5-payload-sdk.zip" \

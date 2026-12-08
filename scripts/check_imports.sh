@@ -10,16 +10,30 @@
 set -eu
 elf=$1
 allow=$2
-READELF=${READELF:-readelf}
-command -v "$READELF" >/dev/null 2>&1 || READELF=llvm-readelf
+if [ -z "${READELF:-}" ]; then
+    READELF=readelf
+    command -v "$READELF" >/dev/null 2>&1 || READELF=llvm-readelf
+fi
+if ! command -v "$READELF" >/dev/null 2>&1; then
+    echo "check_imports: ELF reader not found: $READELF" >&2
+    exit 1
+fi
 tmp=${TMPDIR:-/tmp}/hb_imports.$$
 trap 'rm -f "$tmp".*' EXIT INT TERM
 
 sed -n 's/^needed //p' "$allow" > "$tmp.need_ok"
 grep -v '^#' "$allow" | grep -v '^needed ' | sed '/^$/d' | sort -u > "$tmp.sym_ok"
-"$READELF" -d "$elf" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' > "$tmp.need"
-"$READELF" --dyn-syms -W "$elf" |
+# Keep the reader out of pipelines: POSIX sh otherwise loses its exit status
+# and can report "0 imports ... ok" when the reader fails or is missing.
+"$READELF" -d "$elf" > "$tmp.dynamic"
+"$READELF" --dyn-syms -W "$elf" > "$tmp.symbols"
+sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' "$tmp.dynamic" > "$tmp.need"
+cat "$tmp.symbols" |
     awk '$7 == "UND" && $8 != "" { sub(/@.*/, "", $8); print $8 }' | sort -u > "$tmp.sym"
+if [ ! -s "$tmp.need" ] || [ ! -s "$tmp.sym" ]; then
+    echo "check_imports: expected PS5 dynamic dependencies and imports, found none" >&2
+    exit 1
+fi
 
 status=0
 # ordered subset: every NEEDED entry appears in 1.0.2's list, in order

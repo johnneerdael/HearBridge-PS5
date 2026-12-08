@@ -5,6 +5,7 @@ include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 VERSION := $(shell sed -n 's/^\#define HEARBRIDGE_VERSION "\(.*\)"/\1/p' src/version.h)
 ELF   := dist/HearBridge-$(VERSION).elf
 BUILD ?= build/ps5
+.DEFAULT_GOAL := $(ELF)
 
 CFLAGS  := -std=c11 -Wall -Wextra -O2 -Isrc -Isrc/bt -Isrc/a2dp \
            -Isrc/third_party/libldac/inc -Isrc/third_party/libldac/src \
@@ -32,6 +33,10 @@ LHDC_SRCS := \
 # 10 ms modes are part of the same library).
 LC3PLUS := src/third_party/liblc3
 LC3PLUS_SRCS := $(wildcard $(LC3PLUS)/src/*.c)
+# aptX Adaptive encoder: no_std Rust staticlib for x86_64-unknown-none.
+APTX_ADAPTIVE_RUST := src/third_party/aptx_adaptive
+APTX_ADAPTIVE_LIB := $(APTX_ADAPTIVE_RUST)/target/x86_64-unknown-none/release/libaptx_adaptive_ps5.a
+APTX_ADAPTIVE_SRCS := $(shell find $(APTX_ADAPTIVE_RUST)/src -name '*.rs' 2>/dev/null)
 
 SRCS := \
 	src/util.c src/stop.c src/log.c src/lock.c src/notify.c src/avcap2.c \
@@ -42,13 +47,25 @@ SRCS := \
 	src/a2dp/headset_ini.c src/a2dp/sbc_enc.c src/a2dp/rate.c \
 	src/a2dp/ldac.c src/a2dp/ldac_enc.c \
 	src/a2dp/aptx.c src/a2dp/aptx_enc.c src/third_party/libfreeaptx/freeaptx.c \
+	src/a2dp/aptx_adaptive.c src/a2dp/aptx_adaptive_enc.c \
 	src/a2dp/lhdc.c $(LHDC_SRCS) src/a2dp/lc3plus.c src/a2dp/faststream.c $(LC3PLUS_SRCS) \
 	src/third_party/libldac/src/ldaclib.c src/third_party/libldac/src/ldacBT.c src/a2dp/linktune.c src/a2dp/eq.c src/tile.c src/tile_sys.c src/utf8.c src/linkq.c src/gameprof.c src/game_sys.c src/backup.c src/alerts.c src/rest_sys.c src/dynmod.c src/a2dp/night.c src/a2dp/devclass.c src/a2dp/paired.c src/takeover.c \
 	src/main.c
 
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
 
-$(ELF): $(OBJS)
+# These TUs share codec/session layouts; a header-only change must not leave
+# cached objects using the previous ABI.
+$(BUILD)/main.o $(BUILD)/a2dp/avdtp.o $(BUILD)/a2dp/avdtp_media.o: \
+		src/a2dp/avdtp.h src/a2dp/aptx_adaptive.h
+$(BUILD)/a2dp/aptx_adaptive.o $(BUILD)/a2dp/aptx_adaptive_enc.o: \
+		src/a2dp/aptx_adaptive.h src/hsprefs.h
+
+$(APTX_ADAPTIVE_LIB): $(APTX_ADAPTIVE_SRCS) \
+		$(APTX_ADAPTIVE_RUST)/Cargo.toml $(APTX_ADAPTIVE_RUST)/bundled_tables.rs
+	cd $(APTX_ADAPTIVE_RUST) && cargo build --target x86_64-unknown-none --release
+
+$(ELF): $(OBJS) $(APTX_ADAPTIVE_LIB)
 	@mkdir -p dist
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 	sh scripts/check_imports.sh $@ scripts/imports-1.0.2.txt || { rm -f $@; exit 1; }

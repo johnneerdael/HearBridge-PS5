@@ -56,7 +56,7 @@ static unsigned char next_label(avdtp_session *s)
 static void avdtp_answer_remote(avdtp_session *s, unsigned scid,
                                 const unsigned char *cmd, int len)
 {
-    unsigned char r[24];
+    unsigned char r[128];
     unsigned char rlabel = (cmd[0] >> 4) & 0x0F;
     unsigned char sig = cmd[1] & 0x3F;
     int n = 2;
@@ -99,6 +99,9 @@ static void avdtp_answer_remote(avdtp_session *s, unsigned scid,
         } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
             memcpy(r + n, s->faststream_cfg, HB_FASTSTREAM_IE_LEN);
             n += HB_FASTSTREAM_IE_LEN;
+        } else if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
+            memcpy(r + n, s->aptx_adaptive_cfg, HB_APTX_ADAPTIVE_IE_LEN);
+            n += HB_APTX_ADAPTIVE_IE_LEN;
         } else if (s->codec.codec == HB_CODEC_LDAC) {
             n += hb_ldac_build_ie(r + n, s->ldac_cfg);
         } else if (hb_aptx_is_codec(s->codec.codec)) {
@@ -371,11 +374,14 @@ static void log_hex_prefix(const char *tag, const unsigned char *p, int n, int m
 static int sink_has_wanted(const avdtp_sink_info *sink, int want)
 {
     if (want == HB_CODEC_AUTO)
-        return sink->have_sbc || sink->have_lhdc || sink->have_lc3plus;
+        return sink->have_sbc || sink->have_lhdc || sink->have_lc3plus ||
+               sink->have_aptx_adaptive;
     if (want == HB_CODEC_LDAC) return sink->have_ldac;
     if (want == HB_CODEC_LHDC) return sink->have_lhdc;
     if (want == HB_CODEC_LC3PLUS) return sink->have_lc3plus;
     if (want == HB_CODEC_FASTSTREAM) return sink->have_faststream;
+    if (want == HB_CODEC_APTX_ADAPTIVE ||
+        want == HB_CODEC_APTX_ADAPTIVE_LL) return sink->have_aptx_adaptive;
     if (hb_aptx_is_codec(want)) {
         if (want == HB_CODEC_APTX) return sink->aptx.have_classic;
         if (want == HB_CODEC_APTX_HD) return sink->aptx.have_hd;
@@ -390,6 +396,8 @@ static const char *wanted_name(int want)
     if (want == HB_CODEC_LHDC) return "LHDC";
     if (want == HB_CODEC_LC3PLUS) return "LC3plus";
     if (want == HB_CODEC_FASTSTREAM) return "FastStream";
+    if (want == HB_CODEC_APTX_ADAPTIVE) return "aptX Adaptive";
+    if (want == HB_CODEC_APTX_ADAPTIVE_LL) return "aptX Adaptive LL";
     if (hb_aptx_is_codec(want)) return hb_aptx_name(want);
     return "SBC";
 }
@@ -431,6 +439,7 @@ static int pick_codec_config(avdtp_session *s, int want)
     hb_ldac_caps lc;
     lc3plus_config lpcfg;
     faststream_config fscfg;
+    aptx_adaptive_config aacfg;
     lhdc_config lhcfg;
 
     /* Auto follows the user's priority: LHDC/LDAC/aptX HD, then aptX/LL,
@@ -442,6 +451,9 @@ static int pick_codec_config(avdtp_session *s, int want)
         } else if (s->have_ldac_sep) {
             s->sink = s->ldac_sep;
             want = HB_CODEC_LDAC;
+        } else if (s->have_aptx_adaptive_sep) {
+            s->sink = s->aptx_adaptive_sep;
+            want = HB_CODEC_APTX_ADAPTIVE;
         } else if (s->have_aptx_sep && s->aptx_sep.aptx.have_hd) {
             s->sink = s->aptx_sep;
             want = HB_CODEC_APTX_HD;
@@ -474,6 +486,7 @@ static int pick_codec_config(avdtp_session *s, int want)
                             (want == HB_CODEC_LDAC || want == HB_CODEC_LHDC ||
                              want == HB_CODEC_LC3PLUS ||
                              want == HB_CODEC_FASTSTREAM ||
+                             hb_aptx_adaptive_is_codec(want) ||
                              hb_aptx_is_codec(want))
                                 ? HB_CODEC_SBC : want,
                             s->no_xq, &s->codec, &sbc_why, s->held_codec,
@@ -604,6 +617,45 @@ static int pick_codec_config(avdtp_session *s, int want)
         log_line("faststream: the headset did not advertise FastStream — falling back to SBC");
     }
 
+    if (s->sink.have_aptx_adaptive || s->have_aptx_adaptive_sep) {
+        s->codec.avail |= 1 << HB_CODEC_APTX_ADAPTIVE;
+        s->codec.avail |= 1 << HB_CODEC_APTX_ADAPTIVE_LL;
+        if (want == HB_CODEC_APTX_ADAPTIVE ||
+            want == HB_CODEC_APTX_ADAPTIVE_LL) {
+            if (!s->sink.have_aptx_adaptive && s->have_aptx_adaptive_sep)
+                s->sink = s->aptx_adaptive_sep;
+            if (hb_aptx_adaptive_pick(&s->sink.aptx_adaptive, &aacfg, &why)) {
+                aacfg.profile = want == HB_CODEC_APTX_ADAPTIVE_LL
+                                    ? HB_APTX_ADAPTIVE_PROFILE_LL
+                                    : HB_APTX_ADAPTIVE_PROFILE_HQ;
+                s->codec.codec = want;
+                s->codec.name = want == HB_CODEC_APTX_ADAPTIVE_LL
+                                    ? "aptX Adaptive LL" : "aptX Adaptive";
+                s->codec.ceil = 0;
+                s->codec.aptx_adaptive = aacfg;
+                memcpy(s->codec.cfg, aacfg.cfg, HB_APTX_ADAPTIVE_IE_LEN);
+                s->codec.cfg_len = HB_APTX_ADAPTIVE_IE_LEN;
+                memcpy(s->aptx_adaptive_cfg, aacfg.cfg,
+                       HB_APTX_ADAPTIVE_IE_LEN);
+                s->aptx_adaptive_cfg_len = HB_APTX_ADAPTIVE_IE_LEN;
+                s->sink.sample_rate = 48000;
+                s->sink.channels = 2;
+                s->sink.joint_stereo = 0;
+                log_line("codec: %s 48 kHz stereo selected (%s%s)",
+                         s->codec.name,
+                         aacfg.level == HB_APTX_ADAPTIVE_LEVEL_R2
+                             ? "R2" : "R1",
+                         want == HB_CODEC_AUTO ? ", Auto" : "");
+                return 1;
+            }
+            log_line("aptxad: NOT SUPPORTED: %s", why ? why : "?");
+            log_line("aptxad: falling back to SBC");
+        }
+    } else if (want == HB_CODEC_APTX_ADAPTIVE ||
+               want == HB_CODEC_APTX_ADAPTIVE_LL) {
+        log_line("aptxad: the headset did not advertise aptX Adaptive — falling back to SBC");
+    }
+
     if (s->sink.have_lhdc || s->have_lhdc_sep) {
         s->codec.avail |= 1 << HB_CODEC_LHDC;
         if (want == HB_CODEC_LHDC || want == HB_CODEC_AUTO) {
@@ -643,7 +695,7 @@ static int pick_codec_config(avdtp_session *s, int want)
                  sbc_why ? sbc_why : "?", caps[0]);
         return 0;
     }
-    log_line("codec: sink takes %s%s%s%s%s%s%s%s%s%s; asked %s -> %s (bitpool up to %d)",
+    log_line("codec: sink takes %s%s%s%s%s%s%s%s%s%s%s%s; asked %s -> %s (bitpool up to %d)",
              "SBC", (s->codec.avail & (1 << HB_CODEC_SBC_HQ)) ? ", SBC HQ" : "",
              (s->codec.avail & (1 << HB_CODEC_SBC_XQ)) ? ", SBC-XQ" : "",
              (s->codec.avail & (1 << HB_CODEC_LDAC)) ? ", LDAC" : "",
@@ -653,6 +705,8 @@ static int pick_codec_config(avdtp_session *s, int want)
              (s->codec.avail & (1 << HB_CODEC_LHDC)) ? ", LHDC" : "",
              (s->codec.avail & (1 << HB_CODEC_LC3PLUS)) ? ", LC3plus" : "",
              (s->codec.avail & (1 << HB_CODEC_FASTSTREAM)) ? ", FastStream" : "",
+             (s->codec.avail & (1 << HB_CODEC_APTX_ADAPTIVE)) ? ", aptX Adaptive" : "",
+             (s->codec.avail & (1 << HB_CODEC_APTX_ADAPTIVE_LL)) ? ", aptX Adaptive LL" : "",
              hb_codec_key(want), s->codec.name, s->codec.ceil);
     return 1;
 }
@@ -674,6 +728,10 @@ static int build_codec_element(const avdtp_session *s, unsigned char *p)
     if (s->codec.codec == HB_CODEC_FASTSTREAM) {
         memcpy(p, s->faststream_cfg, HB_FASTSTREAM_IE_LEN);
         return HB_FASTSTREAM_IE_LEN;
+    }
+    if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
+        memcpy(p, s->aptx_adaptive_cfg, HB_APTX_ADAPTIVE_IE_LEN);
+        return HB_APTX_ADAPTIVE_IE_LEN;
     }
     if (s->codec.codec == HB_CODEC_LDAC)
         return hb_ldac_build_ie(p, s->ldac_cfg);
@@ -823,6 +881,7 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
         s->have_aptx_sep = 0;
         s->have_lc3plus_sep = 0;
         s->have_faststream_sep = 0;
+        s->have_aptx_adaptive_sep = 0;
         s->avail_mask = 0;
         {
         int sbc_score = 99;
@@ -890,10 +949,19 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
                 s->have_faststream_sep = 1;
                 log_line("avdtp: FastStream on SEP %d (kept for later)", seid);
             }
+            if (s->sink.have_aptx_adaptive && !s->have_aptx_adaptive_sep) {
+                s->aptx_adaptive_sep = s->sink;
+                s->have_aptx_adaptive_sep = 1;
+                log_line("avdtp: aptX Adaptive on SEP %d (kept for later)", seid);
+            }
             if (s->sink.have_lhdc) s->avail_mask |= 1 << HB_CODEC_LHDC;
             if (s->sink.have_ldac) s->avail_mask |= 1 << HB_CODEC_LDAC;
             if (s->sink.have_lc3plus) s->avail_mask |= 1 << HB_CODEC_LC3PLUS;
             if (s->sink.have_faststream) s->avail_mask |= 1 << HB_CODEC_FASTSTREAM;
+            if (s->sink.have_aptx_adaptive) {
+                s->avail_mask |= 1 << HB_CODEC_APTX_ADAPTIVE;
+                s->avail_mask |= 1 << HB_CODEC_APTX_ADAPTIVE_LL;
+            }
             if (s->sink.aptx.have_classic) s->avail_mask |= 1 << HB_CODEC_APTX;
             if (s->sink.aptx.have_hd) s->avail_mask |= 1 << HB_CODEC_APTX_HD;
             if (s->sink.aptx.have_ll) s->avail_mask |= 1 << HB_CODEC_APTX_LL;
@@ -981,10 +1049,18 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
                     s->faststream_sep = s->sink;
                     s->have_faststream_sep = 1;
                 }
+                if (s->sink.have_aptx_adaptive && !s->have_aptx_adaptive_sep) {
+                    s->aptx_adaptive_sep = s->sink;
+                    s->have_aptx_adaptive_sep = 1;
+                }
                 if (s->sink.have_lhdc) s->avail_mask |= 1 << HB_CODEC_LHDC;
                 if (s->sink.have_ldac) s->avail_mask |= 1 << HB_CODEC_LDAC;
                 if (s->sink.have_lc3plus) s->avail_mask |= 1 << HB_CODEC_LC3PLUS;
                 if (s->sink.have_faststream) s->avail_mask |= 1 << HB_CODEC_FASTSTREAM;
+                if (s->sink.have_aptx_adaptive) {
+                s->avail_mask |= 1 << HB_CODEC_APTX_ADAPTIVE;
+                s->avail_mask |= 1 << HB_CODEC_APTX_ADAPTIVE_LL;
+            }
                 if (s->sink.aptx.have_classic) s->avail_mask |= 1 << HB_CODEC_APTX;
                 if (s->sink.aptx.have_hd) s->avail_mask |= 1 << HB_CODEC_APTX_HD;
                 if (s->sink.aptx.have_ll) s->avail_mask |= 1 << HB_CODEC_APTX_LL;
@@ -1001,7 +1077,7 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
             return 0;
         }
     }
-    log_line("avdtp: sink %d, SBC caps %02x %02x, bitpool %u-%u%s%s%s%s%s%s%s",
+    log_line("avdtp: sink %d, SBC caps %02x %02x, bitpool %u-%u%s%s%s%s%s%s%s%s",
              s->sink.seid, s->sink.sbc_caps[0], s->sink.sbc_caps[1],
              (unsigned)s->sink.bitpool_min, (unsigned)s->sink.bitpool_max,
              s->sink.have_ldac ? ", LDAC" : "",
@@ -1010,7 +1086,8 @@ int avdtp_setup(avdtp_session *s, btlink *link, unsigned avdtp_psm, int want_cod
              s->sink.aptx.have_ll ? ", aptX LL" : "",
              s->sink.have_lhdc ? ", LHDC" : "",
              s->sink.have_lc3plus ? ", LC3plus" : "",
-             s->sink.have_faststream ? ", FastStream" : "");
+             s->sink.have_faststream ? ", FastStream" : "",
+             s->sink.have_aptx_adaptive ? ", aptX Adaptive" : "");
 
     if (!pick_codec_config(s, s->want_codec)) {
         s->unsupported_format = 1;
@@ -1068,6 +1145,16 @@ set_config:
                      s->faststream_cfg[6], s->faststream_cfg[7],
                      s->faststream_cfg[8], s->faststream_cfg[9],
                      s->faststream_cfg[10], s->faststream_cfg[11]);
+        } else if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
+            log_line("avdtp: aptX Adaptive config %d Hz, %s (IE %02x %02x "
+                     "%02x %02x %02x %02x %02x %02x ...)",
+                     s->codec.aptx_adaptive.sample_rate,
+                     s->codec.aptx_adaptive.level == HB_APTX_ADAPTIVE_LEVEL_R2
+                         ? "R2" : "R1",
+                     s->aptx_adaptive_cfg[0], s->aptx_adaptive_cfg[1],
+                     s->aptx_adaptive_cfg[2], s->aptx_adaptive_cfg[3],
+                     s->aptx_adaptive_cfg[4], s->aptx_adaptive_cfg[5],
+                     s->aptx_adaptive_cfg[6], s->aptx_adaptive_cfg[7]);
         } else if (s->codec.codec == HB_CODEC_LDAC) {
             log_line("avdtp: LDAC config %02x %02x (48 kHz stereo)",
                      s->ldac_cfg[0], s->ldac_cfg[1]);
@@ -1220,6 +1307,11 @@ start_step:
     } else if (s->codec.codec == HB_CODEC_FASTSTREAM) {
         log_line("avdtp: streaming FastStream %d Hz stereo, 3 frames/packet",
                  s->sink.sample_rate ? s->sink.sample_rate : 48000);
+    } else if (hb_aptx_adaptive_is_codec(s->codec.codec)) {
+        log_line("avdtp: streaming aptX Adaptive %d Hz stereo, %s",
+                 s->sink.sample_rate ? s->sink.sample_rate : 48000,
+                 s->codec.aptx_adaptive.level == HB_APTX_ADAPTIVE_LEVEL_R2
+                     ? "R2" : "R1");
     } else if (s->codec.codec == HB_CODEC_LDAC) {
         log_line("avdtp: streaming LDAC %d Hz stereo",
                  s->sink.sample_rate ? s->sink.sample_rate : 48000);
@@ -1328,6 +1420,7 @@ int avdtp_switch_codec(avdtp_session *s, int want_codec, int no_xq)
     s->lhdc_cfg_len = 0;
     s->lc3plus_cfg_len = 0;
     s->faststream_cfg_len = 0;
+    s->aptx_adaptive_cfg_len = 0;
     if (s->media_scid) {
         btlink_chan_close(s->link, s->media_scid);
         s->media_scid = 0;

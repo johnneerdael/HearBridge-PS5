@@ -282,7 +282,17 @@ int main(int argc, char **argv)
     CHECK(c.codec_pref == 10 && strstr(out, "\"codec_pref\":10"),
           "codec: FastStream picked + saved per headset");
     post(&c, "/api/codec?mode=11");
-    CHECK(!strncmp(out, "HTTP/1.1 400", 12) && c.codec_pref == 10,
+    CHECK(!strncmp(out, "HTTP/1.1 409", 12) && c.codec_pref == 10,
+          "codec: aptX Adaptive not advertised -> 409, FastStream kept");
+    c.codec_avail |= (1 << 11) | (1 << 12);
+    post(&c, "/api/codec?mode=11");
+    CHECK(c.codec_pref == 11 && strstr(out, "\"codec_pref\":11"),
+          "codec: aptX Adaptive HQ picked + saved per headset");
+    post(&c, "/api/codec?mode=12");
+    CHECK(c.codec_pref == 12 && strstr(out, "\"codec_pref\":12"),
+          "codec: aptX Adaptive LL picked + saved per headset");
+    post(&c, "/api/codec?mode=13");
+    CHECK(!strncmp(out, "HTTP/1.1 400", 12) && c.codec_pref == 12,
           "codec: unknown mode -> 400");
     c.prefs_dirty = 0;
     post(&c, "/api/eq?on=1&b0=6&b4=-40");

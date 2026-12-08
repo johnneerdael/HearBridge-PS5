@@ -12,7 +12,7 @@ and FastStream sources in this branch.
 |---|---|---|---|---|
 | `../liblc3` | LC3 / LC3plus (C) | Apache-2.0 | Builds for PS5 as-is; no new imports | **LC3plus A2DP added** here. Plain LC3 is still LE Audio only. |
 | `../bluez-alsa` | BlueALSA daemon + A2DP codecs (C) | MIT | Linux/ALSA, not linkable | **Reference** for LC3plus, Opus, FastStream and AAC. LC3plus and FastStream are now implemented; Opus/AAC remain candidates. |
-| `../aptx-adaptive-linux` | aptX Adaptive (pure Rust) | MIT (clean-room; patent caveat) | Host-tested; PS5 needs Rust staticlib or a C port | **Next codec candidate**, but a real porting project. aptX LL is already supported. |
+| `../aptx-adaptive-linux` | aptX Adaptive (pure Rust) | MIT (clean-room; patent caveat) | **Ported here as a no_std PS5 staticlib** | HQ/LL have host/reference validation; hardware validation pending. aptX LL was already supported. |
 | `../BlueCaster` | 13 codecs + LE Audio stack | Apache-2.0/MIT own code; BTstack non-commercial | Windows/Rust, not directly linkable | **Reference** for aptX Adaptive framing, LC3/LE Audio, Opus/SSC/FastStream. Do not copy BTstack. |
 
 The cheapest classic-A2DP additions are now **LC3plus** and **FastStream**
@@ -105,30 +105,42 @@ What it provides:
 Build/test evidence:
 
 ```text
-$ rustc 1.89.0; cargo 1.89.0
-$ cargo test -p aptx-adaptive --ignore-rust-version
+$ cargo +1.98 test --release -p aptx-adaptive --ignore-rust-version
 test result: ok. 93 passed; 0 failed
 test result: ok. 2 passed; 0 failed
 test result: ok. 3 passed; 0 failed
 ```
 
-The crate declares `rust-version = 1.100`; 1.89 compiles it with
-`--ignore-rust-version`. The failure seen without `SDKROOT` was the local
+The reference declares `rust-version = 1.100`; this checkout was tested with
+the installed 1.98 compiler using `--ignore-rust-version`. The no-std port
+builds with the installed 1.89 compiler. The failure seen without `SDKROOT` was the local
 macOS 27 SDK/linker issue, not the codec. Setting
 `SDKROOT=MacOSX15.4.sdk` makes the tests pass.
 
-PS5 problem:
+PS5 port:
 
-- It is `std` Rust (`std::fmt`, `Box`, `Vec`), not C. Linking it into the
-  payload means either:
-  1. a Rust staticlib built for a FreeBSD/PS5-compatible target, with a
-     no-std/alloc audit and PS5 link test, plus a Cargo dependency in the
-     build; or
-  2. a C port of `crates/aptx-adaptive` (312 KB of Rust; tables, LPC,
-     arithmetic coder, packetiser). This is a multi-week port, comparable to
-     the LHDC port but larger.
-- `aptx-native` gives a C ABI but does not change the Rust/toolchain
-  problem.
+- The encoder is now vendored as `src/third_party/aptx_adaptive`, with the
+  crate switched to `no_std` + `alloc` and built for
+  `x86_64-unknown-none`. `src/ps5.rs` provides the C ABI and a global
+  allocator backed by PS5 `malloc`/`free`; `realloc` is implemented locally so
+  the ELF adds no new dynamic import.
+- A C ABI wrapper exposes create/info/encode-s16/set-bitrate/level/free. The
+  C glue in `src/a2dp/aptx_adaptive.c` builds the 40-byte vendor capability
+  payload (44-byte service element); `avdtp_media.c` builds the RTP framing.
+  The capture adapter in `aptx_adaptive_enc.c` preserves 48-frame boundaries
+  across 1024-frame capture calls and drains complete packets.
+- Upstream tests pass unchanged in spirit: `cargo test --release` runs
+  **93 passed, 0 failed**, including the parity vectors. The C ABI test
+  verifies the R1 HQ row (364 kbps, 14 ms, 656 bytes), R1 LL (265 kbps,
+  10 ms, 348 bytes), and the RTP timestamp/SSRC. R2 defaults are HQ
+  270 kbps / 19 ms / 656 bytes and LL 270 kbps / 10 ms / 348 bytes.
+  `make test-aptx-adaptive-reference` additionally compares the C ABI and
+  production capture adapter byte-for-byte against the local reference,
+  including timing metadata, quality changes and MTU boundaries.
+- `aptx-native` still gives a C ABI, but the implementation remains Rust;
+  it is not a C library.
+- The current work is on `feat/aptx-adaptive-ps5`; the 1.7.0 release
+  contains LC3plus and FastStream, not aptX Adaptive.
 
 aptX LL is already supported in HearBridge 1.6.x through
 `src/a2dp/aptx.c` + libfreeaptx:
@@ -139,7 +151,7 @@ src/hsprefs.h:  HB_CODEC_APTX_LL = 7
 tests/test_aptx.c: aptX LL capability, pick and 4-byte block path
 ```
 
-So the only missing aptX family member is **Adaptive**.
+So the only missing aptX family member was **Adaptive**; it is now ported.
 
 ### The Arch package is Rust too
 
@@ -183,7 +195,7 @@ Codec inventory (`app/src/crates/codec/`):
 | LHDC V5 | A2DP vendor | Already added (same AOSP encoder; `extern/lhdcv5-enc` is the same commit `3f9d1980…`). |
 | LDAC | A2DP vendor | Already added. |
 | aptX / HD / LL | A2DP vendor | Already added (libfreeaptx). |
-| aptX Adaptive | A2DP vendor | Encoder is the MIT Rust crate above; framing documented. |
+| aptX Adaptive | A2DP vendor | **Ported here** from the MIT Rust crate; R1/R2 HQ and LL at 48 kHz. |
 | Opus | A2DP vendor (Google `0x00E0/0x0001`) | libopus BSD; C; good next candidate. RTP + 1-byte media header, 20 ms frames. |
 | SSC | A2DP vendor (Samsung `0x0075/0x0103`) | BSD C encoder; 864-sample frames, no media payload header; Galaxy Buds only. |
 | AAC | A2DP | fdk-aac license is not free for arbitrary redistribution; avoid. |
@@ -339,17 +351,15 @@ interface to implement.
 1. **LC3plus and FastStream are added.** LC3plus uses the already-proven
    `liblc3`; FastStream reuses the SBC encoder. Both add no new runtime
    imports. Hardware validation is the remaining step.
-2. **aptX Adaptive is the next high-value classic-A2DP codec.** It needs a
-   real port decision:
-   - preferred: C port of the MIT crate, validated against its 98 host tests
-     and captured packets, matching the LHDC approach;
-   - alternative: Rust staticlib for PS5 with a no-std/alloc audit and a
-     pinned Rust toolchain; higher build complexity but less code work.
+2. **aptX Adaptive is ported.** `src/third_party/aptx_adaptive` is a
+   `no_std`/`alloc` Rust staticlib built for `x86_64-unknown-none`; the C
+   glue adds the A2DP caps and RTP framing. HQ and LL are selectable; Auto
+   uses HQ. Hardware validation is still pending.
 3. **Quick wins after LC3plus/FastStream:** Opus (libopus BSD) fits the
    existing packer/AVDTP model, but libopus must be cross-built for the PS5.
    SSC is BSD C but Galaxy-Buds-only. AAC is blocked on fdk-aac licensing.
 4. **aptX LL is done.** No further work; it shipped in 1.6.0 and has host
-   coverage.
+   coverage. aptX Adaptive LL is the separate adaptive LL profile.
 5. **BlueCaster and BlueALSA are reference only.** Do not copy BTstack or
    ship their binaries; reuse the Apache/MIT codec adapter logic and the
    documented framing.

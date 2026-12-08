@@ -25,6 +25,7 @@ int avdtp_parse_codec_caps(const unsigned char *caps, int len, avdtp_sink_info *
     hb_ldac_caps lc;
     hb_lc3plus_caps lcp;
     hb_faststream_caps fsc;
+    hb_aptx_adaptive_caps aac;
 
     sink->delay_report = 0;
     while (i + 1 < len) {
@@ -97,6 +98,14 @@ int avdtp_parse_codec_caps(const unsigned char *caps, int len, avdtp_sink_info *
         found = 1;
         MEDIA_LOG("avdtp: FastStream direction %#x, music rates %#x",
                   fsc.direction, fsc.music_rate);
+    }
+    if (hb_aptx_adaptive_parse_caps(caps, len, &aac)) {
+        sink->have_aptx_adaptive = 1;
+        sink->aptx_adaptive = aac;
+        found = 1;
+        MEDIA_LOG("avdtp: aptX Adaptive level %s, rates %#x",
+                  aac.level == HB_APTX_ADAPTIVE_LEVEL_R2 ? "R2" : "R1",
+                  aac.cfg[4 + HB_APTX_ADAPTIVE_RATES]);
     }
     return found;
 }
@@ -212,6 +221,28 @@ int avdtp_build_media(avdtp_session *s, const unsigned char *sbc_frames, int len
         if (len > pkt_max) return 0;
         memcpy(pkt, sbc_frames, (size_t)len);
         return len;
+    }
+    if (codec == HB_CODEC_APTX_ADAPTIVE) {
+        uint32_t ts = (uint32_t)(samples_in_packet > 0 ? samples_in_packet : 0);
+        uint32_t ssrc = s->codec.aptx_adaptive.profile ==
+                                HB_APTX_ADAPTIVE_PROFILE_LL
+                            ? 0x000000A1U : 0x000000A3U;
+        if (12 + len > pkt_max) return 0;
+        pkt[0] = 0x80;
+        pkt[1] = 0x60;
+        pkt[2] = (unsigned char)(s->rtp_seq >> 8);
+        pkt[3] = (unsigned char)s->rtp_seq;
+        pkt[4] = (unsigned char)(ts >> 24);
+        pkt[5] = (unsigned char)(ts >> 16);
+        pkt[6] = (unsigned char)(ts >> 8);
+        pkt[7] = (unsigned char)ts;
+        pkt[8] = (unsigned char)(ssrc >> 24);
+        pkt[9] = (unsigned char)(ssrc >> 16);
+        pkt[10] = (unsigned char)(ssrc >> 8);
+        pkt[11] = (unsigned char)ssrc;
+        memcpy(pkt + 12, sbc_frames, (size_t)len);
+        s->rtp_seq++;
+        return 12 + len;
     }
     if (codec == HB_CODEC_APTX_HD) hdr = 12;
     if (hdr + len > pkt_max) return 0;

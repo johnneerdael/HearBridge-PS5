@@ -4,6 +4,7 @@
 #define HEARBRIDGE_AVDTP_H
 
 #include "aptx.h"
+#include "aptx_adaptive.h"
 #include "btlink.h"
 #include "faststream.h"
 #include "lc3plus.h"
@@ -36,6 +37,7 @@ typedef struct {
     lhdc_config lhdc;       /* LHDC: chosen configuration */
     lc3plus_config lc3plus; /* LC3plus: chosen configuration */
     faststream_config faststream; /* FastStream: chosen configuration */
+    aptx_adaptive_config aptx_adaptive; /* aptX Adaptive: chosen configuration */
 } avdtp_codec_pick;
 typedef struct {
     int seid;               /* sink SEID (ACP) */
@@ -52,6 +54,8 @@ typedef struct {
     hb_lc3plus_caps lc3plus; /* LC3plus capability element */
     int have_faststream;    /* sink advertises CSR FastStream */
     hb_faststream_caps faststream;
+    int have_aptx_adaptive; /* sink advertises aptX Adaptive */
+    hb_aptx_adaptive_caps aptx_adaptive;
     int sample_rate;        /* preferred Hz after negotiation, 0 if none */
     int channels;           /* 1 or 2 */
     int joint_stereo;       /* prefer joint stereo when offered */
@@ -83,6 +87,8 @@ typedef struct {
     int have_lc3plus_sep;
     avdtp_sink_info faststream_sep;
     int have_faststream_sep;
+    avdtp_sink_info aptx_adaptive_sep;
+    int have_aptx_adaptive_sep;
     int avail_mask;            /* every codec any SEP advertised */
     int configured;
     int streaming;
@@ -100,6 +106,9 @@ typedef struct {
     /* negotiated FastStream config (12 bytes, full IE) */
     uint8_t faststream_cfg[HB_FASTSTREAM_IE_LEN];
     int faststream_cfg_len;
+    /* negotiated aptX Adaptive config (44 bytes, full IE) */
+    uint8_t aptx_adaptive_cfg[HB_APTX_ADAPTIVE_IE_LEN];
+    int aptx_adaptive_cfg_len;
     int bitpool;            /* starting bitpool */
     int bitpool_lo, bitpool_hi; /* configured range (equal = fixed) */
     uint16_t rtp_seq;

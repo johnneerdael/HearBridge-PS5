@@ -15,7 +15,7 @@ VERSION := $(shell sed -n 's/^\#define HEARBRIDGE_VERSION "\(.*\)"/\1/p' src/ver
 
 BUILD := build
 
-.PHONY: all ps5 send clean test test-lhdc test-lc3plus test-faststream test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control webpage test-tile test-devices test-rate icon test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log rtl-fw
+.PHONY: all ps5 send clean test test-lhdc test-lc3plus test-faststream test-aptx-adaptive test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control webpage test-tile test-devices test-rate icon test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log rtl-fw
 
 all: ps5
 
@@ -45,7 +45,7 @@ LHDC_SRCS := $(wildcard src/third_party/lhdcv5/src/*.c)
 LC3PLUS_SRCS := $(wildcard src/third_party/liblc3/src/*.c)
 LC3PLUS_TEST_CFLAGS := -ffast-math -DLC3_PLUS=1 -DLC3_PLUS_HR=0 \
 	-Isrc/third_party/liblc3/include
-LC3PLUS_TEST_SRCS := src/a2dp/lc3plus.c src/a2dp/faststream.c src/a2dp/sbc_enc.c \
+LC3PLUS_TEST_SRCS := src/a2dp/lc3plus.c src/a2dp/faststream.c src/a2dp/aptx_adaptive.c src/a2dp/sbc_enc.c \
 	$(LC3PLUS_SRCS)
 test-lhdc:
 	@mkdir -p $(BUILD)/host
@@ -82,6 +82,22 @@ test-faststream:
 		src/a2dp/aptx.c src/a2dp/lhdc.c src/hsprefs.c $(LHDC_SRCS) \
 		$(LC3PLUS_TEST_SRCS) -lm -o $(BUILD)/host/test_faststream
 	$(BUILD)/host/test_faststream
+
+# aptX Adaptive: A2DP caps plus the no_std Rust C ABI. The same Rust source
+# is built for the host here and for x86_64-unknown-none by ps5.mk.
+test-aptx-adaptive:
+	@mkdir -p $(BUILD)/host
+	cd src/third_party/aptx_adaptive && cargo build --release
+	cc -std=c11 -Wall -Wextra -O2 -D_DEFAULT_SOURCE -DHB_AVDTP_MEDIA_TEST \
+		$(LC3PLUS_TEST_CFLAGS) \
+		-Isrc -Isrc/a2dp -Isrc/bt -Isrc/third_party/lhdcv5/include \
+		-Isrc/third_party/lhdcv5/src \
+		tests/test_aptx_adaptive.c tests/stub_log.c src/a2dp/avdtp_media.c \
+		src/a2dp/ldac.c src/a2dp/aptx.c src/a2dp/lhdc.c src/hsprefs.c \
+		$(LHDC_SRCS) $(LC3PLUS_TEST_SRCS) \
+		src/third_party/aptx_adaptive/target/release/libaptx_adaptive_ps5.a \
+		-lm -o $(BUILD)/host/test_aptx_adaptive
+	$(BUILD)/host/test_aptx_adaptive
 
 # Media path: console SBC config + RTP builder -> media_dump.bin -> checker.
 test-dump:
@@ -185,7 +201,7 @@ rtl-fw:
 
 # Every host test runs, even after one fails; the failures are listed at the
 # end and make test fails if there was any.
-TESTS := test-lhdc test-lc3plus test-faststream test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control test-tile test-devices test-rate test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log
+TESTS := test-lhdc test-lc3plus test-faststream test-aptx-adaptive test-sbc test-dump test-ldac test-ldac-enc test-aptx test-control test-tile test-devices test-rate test-acl test-mtu test-track test-pace test-diag test-reinstall test-page test-link test-prefs test-eq test-cswitch test-rejoin test-forgot test-switch test-connreq test-cfg test-chip test-night test-alerts test-linkq test-gameprof test-backup test-hfp test-linktune test-txpath test-realtek test-log
 
 test:
 	@failed=""; for t in $(TESTS); do $(MAKE) --no-print-directory $$t || failed="$$failed $$t"; done; \
